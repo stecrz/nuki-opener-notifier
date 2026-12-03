@@ -1,0 +1,8 @@
+# Nuki Door-Opener Push-Notification-Service
+# Nur index.php ist öffentlich. app/, data/ und Dokumentation sind gesperrt.
+DirectoryIndex index.php
+Options -Indexes
+RedirectMatch 404 (?i)/(\.git|\.github|app/|data/|README\.md|LICENSE)
+<FilesMatch "^\.">
+    Require all denied
+</FilesMatch>

@@ -1,0 +1,6 @@
+# Laufzeitdaten (Notlösung, falls der Datenordner im App-Ordner liegt) – enthalten Geheimnisse
+data/*
+!data/.htaccess
+
+# macOS
+.DS_Store
