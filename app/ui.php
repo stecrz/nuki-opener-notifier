@@ -219,7 +219,7 @@ function ui_action(string $a): void
                 $changed = !empty($cfg['bridge']['path_style']) !== isset($_POST['path_style']);
                 $cfg['bridge']['path_style'] = isset($_POST['path_style']);
                 if ($changed) {
-                    flash('warn', 'Die Adresse dieser App hat sich geändert: „Bridge-Adresse testen“, dann neu bei der Bridge eintragen und die alte unter „Eingetragene Empfänger“ entfernen.');
+                    flash('warn', 'Die Adresse dieser App hat sich geändert: „Bridge-Adresse testen“, dann neu bei der Bridge eintragen und den alten Eintrag entfernen.');
                 }
                 config_save($cfg) ? flash('ok', 'Gespeichert.') : flash('bad', 'Speichern fehlgeschlagen.');
             }
@@ -233,7 +233,7 @@ function ui_action(string $a): void
 
         case 'bridge_rotate':
             $cfg['secrets']['bridge_key'] = random_hex(20);
-            config_save($cfg) ? flash('warn', 'Neue Bridge-Adresse erzeugt. Die alte gilt nicht mehr: Callback an der Bridge entfernen und mit dem neuen Link wieder anlegen.')
+            config_save($cfg) ? flash('warn', 'Neue Bridge-Adresse erzeugt. Die alte gilt nicht mehr: App neu bei der Bridge eintragen und den alten Eintrag entfernen.')
                 : flash('bad', 'Speichern fehlgeschlagen.');
             redirect('bridge');
             return;
@@ -716,32 +716,36 @@ function render_bridge(array $cfg, ?array $last, int $other): string
             break; // nur die jüngste echte Bridge-Meldung zählt
         }
     }
-    // Formular, das direkt an die Bridge geht (GET, neuer Tab). Nur Felder, die die Bridge erwartet.
-    $toBridge = function (string $path, string $fields, string $button, string $cls = '') use ($base): string {
-        return '<form method="get" action="' . h($base . $path) . '" target="_blank" rel="noopener noreferrer" autocomplete="off">' . $fields
-            . '<label>API-Token der Bridge</label>' . secret_input('token', '', 'required placeholder="aus der Nuki-App"')
-            . '<button' . ($cls !== '' ? ' class="' . $cls . '"' : '') . '>' . $button . '</button></form>';
-    };
-    $tokenNote = '<p class="hint">Der Token geht direkt aus deinem Browser an die Bridge, nicht an diesen Server, und wird nirgends gespeichert.
-      Deshalb klappt das nur im Heim-WLAN. Die Antwort der Bridge öffnet sich in einem neuen Tab. Warnt der Browser vor einer unsicheren
-      Verbindung: Die Anfrage bleibt in deinem Heimnetz, die Bridge kann nur http.</p>';
-
+    // Ein Formular direkt an die Bridge (GET, neuer Tab). Jeder Knopf wählt per formaction den Befehl und
+    // bringt nur seinen eigenen Parameter mit (url bzw. id) – so bekommt die Bridge genau, was sie erwartet.
     if ($base === '') {
-        $register = '<p class="flash warn">Erst IP-Adresse und Port speichern (Schritt 3), dann erscheint hier das Formular.</p>';
-        $manage = '';
+        $register = '<p class="flash warn">Erst IP-Adresse und Port speichern (Schritt 3), dann erscheinen hier Token-Feld und Knöpfe.</p>';
     } else {
-        $register = $toBridge('/callback/add', '<input type="hidden" name="url" value="' . h($url) . '">', 'App bei der Bridge eintragen') . $tokenNote;
-        $manage = '
-  <details><summary><b>Eingetragene Empfänger anzeigen oder entfernen</b></summary>
-    <p>Die Bridge merkt sich bis zu 3 Adressen, an die sie meldet, jede mit einer Nummer (id, ab 0).</p>
-    <h3>Anzeigen</h3>
-    <p class="hint">Listet die Adressen mit ihrer Nummer. Die Adresse dieser App enthält <code>index.php?bridge=</code> bzw. <code>index.php/bridge/</code>.</p>
-    ' . $toBridge('/callback/list', '', 'Empfänger anzeigen', 'secondary') . '
-    <h3>Entfernen</h3>
-    <p class="hint">Löscht den Eintrag mit dieser Nummer, danach meldet die Bridge nicht mehr dorthin. Zum Beispiel, wenn du eine neue Bridge-Adresse erzeugt hast
-    oder die App nicht mehr nutzt.</p>
-    ' . $toBridge('/callback/remove', '<label>Nummer (id) aus „Empfänger anzeigen“</label>' . select('id', ['0' => '0', '1' => '1', '2' => '2'], '0'), 'Empfänger entfernen', 'danger') . '
-  </details>';
+        $remove = '';
+        foreach ([0, 1, 2] as $id) {
+            $remove .= '<button name="id" value="' . $id . '" formaction="' . h($base . '/callback/remove') . '" class="danger small">Nr. ' . $id . '</button> ';
+        }
+        $register = '<p class="flash note"><b>Nur im Netz der Bridge:</b> Token-Feld und Knöpfe funktionieren nur mit einem Gerät im selben WLAN wie die Bridge,
+  also zu Hause. Unterwegs, über Mobilfunk oder VPN lädt die Antwort der Bridge nicht.</p>
+  <form method="get" action="' . h($base . '/callback/list') . '" target="_blank" rel="noopener noreferrer" autocomplete="off">
+    <button formaction="' . h($base . '/callback/list') . '" class="default-submit" tabindex="-1" aria-hidden="true">Anzeigen</button>
+    <label>API-Token der Bridge <span class="hint">einmal eingeben; bleibt nur in diesem Feld, bis du die Seite neu lädst</span></label>
+    ' . secret_input('token', '', 'required placeholder="aus der Nuki-App"') . '
+    <div class="actions">
+      <button name="url" value="' . h($url) . '" formaction="' . h($base . '/callback/add') . '">App bei der Bridge eintragen</button>
+      <p class="hint">Die Bridge merkt sich die Adresse dieser App und meldet ihr ab jetzt jede Änderung, also auch das Klingeln.
+      Antwort <code>{"success":&nbsp;true}</code> = erledigt. Nur einmal nötig.</p>
+      <button formaction="' . h($base . '/callback/list') . '" class="secondary">Eingetragene Empfänger anzeigen</button>
+      <p class="hint">Zeigt die bis zu 3 Adressen, an die die Bridge meldet, jede mit einer Nummer (id). Die Adresse dieser App enthält
+      <code>index.php?bridge=</code> bzw. <code>index.php/bridge/</code>.</p>
+      <div class="combo"><span>Eintrag entfernen:</span> ' . $remove . '</div>
+      <p class="hint">Die Bridge meldet dann nicht mehr an diese Adresse. Die Nummer zeigt „Eingetragene Empfänger anzeigen“.
+      Nötig z. B. nach „Neue Adresse erzeugen“ oder wenn eine Adresse doppelt eingetragen ist.</p>
+    </div>
+  </form>
+  <p class="hint">Der Token geht direkt aus deinem Browser an die Bridge, nicht an diesen Server, und wird nirgends gespeichert.
+  Die Antwort der Bridge öffnet sich in einem neuen Tab, diese Seite und der Token im Feld bleiben stehen.
+  Warnt der Browser vor einer unsicheren Verbindung: Die Anfrage bleibt in deinem Heimnetz, die Bridge kann nur http.</p>';
     }
 
     return '
@@ -758,12 +762,13 @@ function render_bridge(array $cfg, ?array $last, int $other): string
     Es erscheint eine Kette aus Server, Bridge und deinen Geräten. Dort auf <b>Bridge</b> tippen (das mittlere Symbol) und „HTTP-API“ einschalten.
     IP-Adresse, Port und API-Token so lassen, wie sie sind.</li>
     <li><b>IP-Adresse und Port</b> aus der Nuki-App unten eintragen und speichern.</li>
-    <li><b>App bei der Bridge eintragen:</b> Mit iPhone oder Mac im Heim-WLAN den <b>API-Token</b> aus der Nuki-App ins Feld unten schreiben und
-    auf „App bei der Bridge eintragen“ tippen. Damit merkt sich die Bridge die Adresse dieser App und meldet ihr ab jetzt jede Änderung, also auch das Klingeln.
-    Antwortet die Bridge im neuen Tab mit <code>{"success":&nbsp;true}</code>, ist es erledigt.
+    <li><b>Bridge-Einstellungen in der Nuki-App verlassen.</b> Solange sie offen sind, ist die Bridge im Einrichtungsmodus (sie blinkt)
+    und beantwortet keine Anfragen.</li>
+    <li><b>App bei der Bridge eintragen:</b> Mit iPhone oder Mac im Heim-WLAN den <b>API-Token</b> aus der Nuki-App unten ins Feld schreiben und
+    auf „App bei der Bridge eintragen“ tippen. Antwortet die Bridge im neuen Tab mit <code>{"success":&nbsp;true}</code>, ist es erledigt.
     <i>HTTP 401</i> heißt: Token falsch. Lädt die Seite gar nicht, stimmen IP oder Port nicht, oder das Gerät ist nicht im Heim-WLAN.
-    Lädt sie ewig, ohne Antwort: Die Bridge ist manchmal sehr langsam. Eine Minute warten, dann mit „Empfänger anzeigen“ prüfen, ob die Adresse eingetragen ist.
-    Nicht mehrfach eintragen, die Bridge nimmt höchstens 3.</li>
+    Lädt sie ewig: Ist die Nuki-App noch in den Bridge-Einstellungen? Sonst ist die Bridge nur langsam; eine Minute warten und mit
+    „Eingetragene Empfänger anzeigen“ prüfen. Nicht mehrfach eintragen, die Bridge nimmt höchstens 3.</li>
     <li><b>Klingeln.</b> Der Push kommt, im Protokoll steht „Bridge · gesendet“.</li>
   </ol>
 
@@ -785,13 +790,12 @@ function render_bridge(array $cfg, ?array $last, int $other): string
   <p class="hint">Der Test schickt eine Meldung, wie die Bridge sie schickt, über http an die Adresse dieser App (ohne Push). So zeigt sich, ob der Webspace auf https umleitet.
   Die Bridge selbst ist dabei nicht beteiligt.</p>
 
-  <h3>App bei der Bridge eintragen</h3>
+  <h3>Bei der Bridge eintragen, anzeigen, entfernen</h3>
   ' . $register . '
   <div class="flash note"><b>Warum speichert die App den Token nicht?</b> Er steuert alle Geräte an der Bridge, auch ein Schloss an der Wohnungstür.
   Auf dem Webspace wäre er zudem nutzlos: Der Server steht nicht in deinem Heimnetz und erreicht die Bridge gar nicht. Nur dein Browser zu Hause kann das.
   Die App empfängt nur, was die Bridge schickt, und kann nichts steuern. Die HTTP-API muss eingeschaltet bleiben, und wer in deinem Heimnetz den Token kennt,
   kann die Geräte steuern. Deshalb den Token wie ein Passwort behandeln und Gäste ins Gäste-WLAN lassen.</div>
-  ' . $manage . '
   <details class="secret"><summary>Adresse dieser App für die Bridge <span class="tag">GEHEIM</span></summary>
     <input type="text" readonly value="' . h($url) . '">
     <p class="hint">Diese Adresse trägt „App bei der Bridge eintragen“ ein. Mit http, weil die Bridge kein https kann; sie geht also unverschlüsselt übers Internet.
@@ -799,7 +803,7 @@ function render_bridge(array $cfg, ?array $last, int $other): string
     . ($base !== '' ? '<p class="hint">Falls das Formular nicht geht: diesen Link kopieren, im Heim-WLAN in die Adresszeile einfügen, den Token direkt ans Ende schreiben und öffnen:</p>'
         . '<pre>' . h($base . '/callback/add?url=' . rawurlencode($url) . '&token=') . '</pre>' : '') . '
     <form method="post" action="#bridge">' . csrf_field() . '<button name="a" value="bridge_rotate" class="danger small">Neue Adresse erzeugen</button></form>
-    <p class="hint">Danach die neue Adresse wieder bei der Bridge eintragen und die alte unter „Eingetragene Empfänger“ entfernen.</p>
+    <p class="hint">Danach die neue Adresse wieder bei der Bridge eintragen und die alte entfernen.</p>
   </details>
 </section>';
 }
@@ -1147,7 +1151,7 @@ summary h2{display:inline}#data details{margin:10px 0}#data details summary{padd
 .sf .eye .hide,.sf input.reveal:checked~.eye .show{display:none}.sf input.reveal:checked~.eye .hide{display:inline}
 .sf input.reveal:checked~input.masked{-webkit-text-security:none}.sf input.reveal:focus-visible~.eye{outline:2px solid var(--accent)}
 @supports not (-webkit-text-security:disc){.sf .eye{display:none}.sf input.masked{padding-right:10px}}
-ol.steps>li{margin:10px 0}ol.steps li>code{word-break:normal;white-space:nowrap}ol.steps ol{margin:6px 0}ol.steps details{margin-top:8px}
+ol.steps>li{margin:10px 0}ol.steps li>code{word-break:normal;white-space:nowrap}ol.steps ol{margin:6px 0}ol.steps details{margin-top:8px}#bridge .actions button{margin-top:10px}#bridge .actions .combo{margin-top:12px;flex-wrap:wrap}#bridge .actions .combo button{margin:0}
 .default-submit{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}
 .doc h3{font-size:16px;margin:22px 0 6px}.doc h4{font-size:15px}.doc table{margin:8px 0}.doc a{color:var(--accent)}
 CSS;

@@ -163,17 +163,21 @@ darin `ringactionState: true`, wenn geklingelt wurde.
    Es erscheint eine Kette aus Server, Bridge und deinen Geräten. Dort auf **Bridge** tippen (das mittlere Symbol)
    und „HTTP-API“ einschalten. IP-Adresse und Port so lassen, wie sie sind.
 3. **IP-Adresse und Port** aus der Nuki-App unter *Weg B* eintragen (Port meist 8080) und speichern.
-4. **App bei der Bridge eintragen:** Mit iPhone oder Mac im Heim-WLAN den **API-Token** aus der Nuki-App ins Feld
-   unter *App bei der Bridge eintragen* schreiben und auf den Knopf tippen. Die Bridge merkt sich dann die Adresse
-   dieser App (ein „Callback“) und meldet ihr jede Änderung, also auch das Klingeln. Antwortet sie im neuen Tab mit
-   `{"success": true}`, ist es erledigt. *HTTP 401* heißt: Token falsch. Lädt die Seite gar nicht, stimmen IP oder
-   Port nicht, oder das Gerät ist nicht im Heim-WLAN. Lädt sie ewig ohne Antwort, ist die Bridge nur langsam: eine
-   Minute warten, dann mit „Empfänger anzeigen“ prüfen, ob die Adresse eingetragen ist (nicht mehrfach eintragen).
-   Am Router (z. B. Fritzbox) ist nichts zu tun.
-5. **Klingeln.** Der Push kommt, im Protokoll steht „Bridge · gesendet“.
+4. **Bridge-Einstellungen in der Nuki-App verlassen.** Solange sie offen sind, ist die Bridge im Einrichtungsmodus
+   (sie blinkt) und beantwortet keine Anfragen.
+5. **App bei der Bridge eintragen:** Mit iPhone oder Mac im Heim-WLAN den **API-Token** aus der Nuki-App einmal ins
+   Feld unter *Bei der Bridge eintragen, anzeigen, entfernen* schreiben und auf „App bei der Bridge eintragen“ tippen.
+   Die Bridge merkt sich dann die Adresse dieser App (ein „Callback“) und meldet ihr jede Änderung, also auch das
+   Klingeln. Antwortet sie im neuen Tab mit `{"success": true}`, ist es erledigt. *HTTP 401* heißt: Token falsch.
+   Lädt die Seite gar nicht, stimmen IP oder Port nicht, oder das Gerät ist nicht im Heim-WLAN. Lädt sie ewig: Nuki-App
+   noch in den Bridge-Einstellungen? Sonst eine Minute warten und mit „Eingetragene Empfänger anzeigen“ prüfen
+   (nicht mehrfach eintragen). Am Router (z. B. Fritzbox) ist nichts zu tun.
+6. **Klingeln.** Der Push kommt, im Protokoll steht „Bridge · gesendet“.
 
-Unter *Eingetragene Empfänger anzeigen oder entfernen* listet die Bridge die bis zu 3 Adressen, an die sie meldet,
-mit Nummer (id); einzelne lassen sich dort entfernen. Auch dafür gibst du jeweils den Token ein.
+Mit demselben Token im Feld zeigt „Eingetragene Empfänger anzeigen“ die bis zu 3 Adressen, an die die Bridge meldet,
+jede mit Nummer (id); „Eintrag entfernen: Nr. …“ löscht eine. Der Token bleibt im Feld, bis du die Seite neu lädst.
+Das Feld und die Knöpfe funktionieren **nur im selben WLAN wie die Bridge**, also zu Hause, nicht unterwegs oder
+über Mobilfunk.
 
 **Warum speichert die App den Token nicht?** Er steuert alle Geräte an der Bridge, auch ein Schloss an der
 Wohnungstür. Auf dem Webspace wäre er zudem nutzlos: Der Server steht nicht in deinem Heimnetz und erreicht die
@@ -215,7 +219,7 @@ Wichtig:
 |---|---|
 | Kein Push beim Klingeln, Test-Push geht | Token eintragen → *Nur prüfen*. Unten steht ein Befund: kein Webhook bzw. FEHLGESCHLAGEN → „Webhook anlegen“. „Nichts angekommen“ → mit „auch Öffnen melden“ neu anlegen und die Haustür einmal per Nuki-App öffnen. Kommt auch das nicht an, liefert Nuki Web an diesen Webhook nichts → [Weg B](#weg-b-nuki-bridge). |
 | Weg B: kein „Bridge“-Eintrag im Protokoll | „Bridge-Adresse testen“ (Weiterleitung auf https?). Mit „Anzeigen“ prüfen, ob der Callback an der Bridge steht. Zählt *Weg B* Meldungen anderer Geräte, erreicht die Bridge die App. Dann fehlt nur die Klingel-Meldung des Openers (Firmware von Bridge und Opener in der Nuki-App aktualisieren). |
-| Weg B: Eintragen bei der Bridge lädt ewig | Die Bridge antwortet manchmal sehr langsam. Eine Minute warten, dann „Empfänger anzeigen“. Steht die Adresse dort, einfach klingeln. Hängt auch das, die Bridge kurz vom Strom nehmen. |
+| Weg B: Eintragen bei der Bridge lädt ewig, Bridge blinkt | Die Nuki-App ist noch in den Bridge-Einstellungen (Einrichtungsmodus) → verlassen, dann erneut. Sonst eine Minute warten und „Eingetragene Empfänger anzeigen“. Hängt auch das, die Bridge kurz vom Strom nehmen. |
 | Weg B: Protokoll zeigt „Bridge · ohne Schlüssel“ | Die Bridge lässt den Teil nach `?` weg → „Adresse ohne ?“ ankreuzen, testen, neu eintragen, alten Eintrag entfernen. |
 | Weg B: „Bridge-Adresse testen“ meldet Weiterleitung | In der Verwaltung deines Webspace die Weiterleitung von HTTP auf HTTPS für diese Domain abschalten. |
 | Protokoll zeigt „falsche Adresse“ | Jemand (meist Nuki mit einem alten Webhook) ruft eine veraltete Adresse auf → „Webhook anlegen“ erneuert sie, alte Einträge unter „Nur prüfen“ löschen. |
