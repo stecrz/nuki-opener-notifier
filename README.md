@@ -5,13 +5,17 @@ Kleine PHP-App für den eigenen Webspace. Alles Weitere stellst du in der Webobe
 die Kommandozeile brauchst du nicht. Updates gehen per Klick.
 
 ```
-Klingel → Nuki Opener → Nuki-Server ──Webhook──► deine Subdomain (index.php) ──► Pushover ──► iPhone
+Weg A:  Klingel → Opener → Nuki-Server ──Webhook──────► deine Subdomain (index.php) ──► Pushover ──► iPhone
+Weg B:  Klingel → Opener → Nuki Bridge ──Callback (http)──┘
 ```
 
-- Nuki meldet jedes Klingeln von sich aus an eine geheime Webhook-Adresse. Das ist dieselbe Technik,
-  über die auch die Nuki-App ihre Pushes bekommt.
-- Auf dem Server liegt **kein Nuki-Token**. Er kann keine Tür öffnen und bei Nuki nichts ändern.
-- Den Token gibst du nur zum Anlegen, Prüfen oder Entfernen des Webhooks im Formular ein. Er wird nicht gespeichert.
+- **Weg A (Nuki Web):** Nuki meldet das Klingeln an eine geheime Webhook-Adresse. Den Nuki-Token gibst du nur
+  zum Anlegen, Prüfen oder Entfernen im Formular ein, gespeichert wird er nicht.
+- **Weg B (Nuki Bridge):** Die Bridge meldet das Klingeln direkt aus deinem Heimnetz. Das ist nötig, wenn über
+  Weg A nichts ankommt, denn bei manchen Openern (z. B. im Dauermodus) liefert Nuki Web nichts. Du richtest es
+  einmal im Heim-WLAN ein, die App sieht dabei keinen Token.
+- Auf dem Server liegt **kein Token**. Die App kann keine Tür öffnen und weder bei Nuki noch an der Bridge
+  etwas ändern, sie empfängt nur.
 
 ## Sicherheit
 
@@ -19,7 +23,11 @@ Klingel → Nuki Opener → Nuki-Server ──Webhook──► deine Subdomain (
   Er wird nicht gespeichert, danach in Nuki Web löschen.
 - **Webhook**: Die Adresse enthält einen zufälligen 160-Bit-Schlüssel. Zusätzlich wird die HMAC-Signatur
   von Nuki geprüft (siehe [Signaturprüfung](#signaturprüfung)).
-- **Weboberfläche**: nur über HTTPS; Passwort als bcrypt-Hash gespeichert. Die Ersteinrichtung braucht
+- **Bridge**: eigene Adresse, ebenfalls mit zufälligem 160-Bit-Schlüssel, aber über http, weil die Bridge kein https
+  kann. Wer sie abfängt, kann höchstens falsche Pushes auslösen. Meldungen anderer Geräte an der Bridge
+  (z. B. Smart Lock an der Wohnungstür) speichert die App nicht. Der **Bridge-Token** steuert alle Geräte an der
+  Bridge: Er gehört nur in die Adresszeile im eigenen Heim-WLAN und nie in die App (siehe [Weg B](#weg-b-nuki-bridge)).
+- **Weboberfläche**: nur über HTTPS (die App leitet selbst um und lehnt Formulare über http ab); Passwort als bcrypt-Hash gespeichert. Die Ersteinrichtung braucht
   einen Einrichtungscode, den nur lesen kann, wer Zugriff auf die Dateien des Webspace hat. Nach 5 Fehlversuchen
   ist die IP 15 Minuten gesperrt. Dazu CSRF-Schutz, kein JavaScript und eine strenge Content-Security-Policy.
 - **Daten** liegen außerhalb des Web-Ordners. Jede Datendatei beginnt mit `<?php exit; ?>` und gibt im
@@ -30,19 +38,22 @@ Klingel → Nuki Opener → Nuki-Server ──Webhook──► deine Subdomain (
 ## Was ist geheim? (beim Teilen schwärzen)
 
 Im Repository gibt es keine Geheimnisse. Auf dem Webspace stehen sie im Datenordner. Die Oberfläche zeigt
-alles Gespeicherte unter **Gespeicherte Daten** im Klartext, Geheimes ist mit **GEHEIM** markiert.
+alles Gespeicherte unter **Gespeicherte Daten** im Klartext. Geheimes ist mit **GEHEIM** markiert und standardmäßig
+zugeklappt bzw. verdeckt („zeigen“ im Feld deckt es auf).
 
 | Was | Wo | Erzeugt von |
 |---|---|---|
 | Webhook-Adresse `…/index.php?hook=…` (`webhook_key`) | `config.php`, Status → „Webhook-Adresse“ | App, bei der Einrichtung |
+| Bridge-Adresse `http://…/index.php?bridge=…` (`bridge_key`) | `config.php`, Weg B → „Bridge-Adresse und Links“ | App |
 | `nuki_secret` (Signatur) | `config.php` | App (oder Nuki) |
 | `session_key` (Login-Cookies) | `config.php` | App |
 | Pushover User Key + API Token | `config.php` | dir, auf pushover.net |
 | Passwort-Hash | `password.php` | aus deinem Passwort |
 | Einrichtungscode | `setup-code.php`, nur bis zur Einrichtung | App |
 | Nuki-API-Token | nirgends gespeichert | dir, in Nuki Web |
+| Bridge-Token | nirgends gespeichert, nie in die App eingeben | dir, in der Nuki-App |
 
-In `config.php` steht alles Geheime im Block `"secrets"`. `"settings"` und `"nuki"` sind unkritisch.
+In `config.php` steht alles Geheime im Block `"secrets"`. `"settings"`, `"nuki"` und `"bridge"` sind unkritisch.
 
 ## Ordner
 
@@ -74,20 +85,23 @@ PHP-Erweiterung `zip` (meist vorhanden).
    (oben rechts) notieren. Unter „Create an Application/API Token“ eine App „Haustür“ anlegen und den
    **API Token** notieren.
 2. **Subdomain** in der Verwaltung deines Webspace anlegen, z. B. `klingel.deine-domain.de`. Ein
-   HTTPS-Zertifikat aktivieren (z. B. Let's Encrypt), HTTP auf HTTPS umleiten, PHP 8.1 oder neuer wählen.
+   HTTPS-Zertifikat aktivieren (z. B. Let's Encrypt) und PHP 8.1 oder neuer wählen. Eine Weiterleitung von HTTP
+   auf HTTPS **nicht** einschalten: Die App leitet die Oberfläche selbst um, und für [Weg B](#weg-b-nuki-bridge)
+   muss die Bridge-Adresse über http erreichbar sein.
 3. **Dateien hochladen**: auf GitHub *Code → Download ZIP*. Im Dateimanager (oder per FTP) in den Web-Ordner
    der Subdomain hochladen und entpacken. Dann den Inhalt von `nuki-opener-notifier-main/` eine Ebene höher
    schieben: `index.php` muss direkt im Web-Ordner liegen.
 4. **`https://klingel.deine-domain.de` öffnen.** Den Einrichtungscode findest du im Dateimanager in
    `private/nuki-opener-notifier/setup-code.php` (der Pfad steht auch auf der Seite). Dann ein Passwort
    festlegen, am besten vom Passwort-Manager erzeugt.
-5. **Pushover-Zugang** eintragen, auf „Prüfen & speichern“ klicken, dann „Test-Push“ senden.
+5. **Pushover-Zugang** eintragen, auf „Prüfen & speichern“ klicken, dann neben dem Klingelton auf „Test“.
 6. **Nuki verbinden**: In Nuki Web (<https://web.nuki.io>) unter *API* einen API-Token erzeugen, **nur** mit
    „Geräte anzeigen“, „Protokoll ansehen und Benachrichtigungen erhalten“ und „Mitteilungen anzeigen und verwalten“
    (den OAuth2-API-Key brauchst du nicht). Den Token in der Oberfläche einfügen und „Webhook anlegen“ klicken.
    Das Häkchen „auch Öffnen melden“ gesetzt lassen (siehe [Dauermodus](#dauermodus--ring-to-open)).
-7. **Klingeln.** Der Push kommt; im Protokoll steht, wie lange es von Nuki bis zum Server gedauert hat.
-   Kommt nichts: „Nur prüfen“ zeigt unten einen Befund (siehe [Fehlersuche](#fehlersuche)).
+7. **Klingeln.** Der Push kommt; im Protokoll steht, wie lange es vom Klingeln bis zum Server gedauert hat.
+   Kommt nichts: „Nur prüfen“ zeigt unten einen Befund. Liefert Nuki Web nichts, richte
+   [Weg B](#weg-b-nuki-bridge) ein.
 8. **Token in Nuki Web löschen**, sobald der Push zuverlässig kommt. Danach noch einmal klingeln. Kommt dann
    nichts mehr, hängt der Webhook bei Nuki doch am Token: neuen Token anlegen, Webhook neu anlegen und den
    Token behalten (er kann keine Tür öffnen).
@@ -111,11 +125,11 @@ des App-Ordners liegen. Nur wenn der Status meldet „Datenordner liegt im App-O
 
 | Einstellung | Standard | Bedeutung |
 |---|---|---|
-| Klingelton | `bike` | dezente Fahrradklingel, klingt anders als die iOS-Töne. Eigene Töne (z. B. Ding-Dong) unter pushover.net hochladen, sie erscheinen dann in der Auswahl. „Test-Push“ spielt jeden Ton vor. |
+| Klingelton | `bike` | dezente Fahrradklingel, klingt anders als die iOS-Töne. Eigene Töne (z. B. Ding-Dong) unter pushover.net hochladen, sie erscheinen dann in der Auswahl. „Test“ daneben schickt einen Test-Push mit den Werten im Formular; gespeichert wird erst mit „Speichern“, bis zum Neuladen bleibt die Auswahl stehen. |
 | Priorität | 0 (normal) | −1 leise · 1 durchbricht Fokus/Nicht stören · 2 Notfall, wiederholt alle 30 s bis bestätigt (max. 5 min) |
 | Gültigkeit | 10 min | nicht zugestellte Pushes verfallen danach (gilt nicht für Notfall) |
 | Entprellen | 15 s | weiteres Klingeln innerhalb dieser Zeit löst keinen neuen Push aus |
-| Signaturprüfung | automatisch | siehe unten |
+| Signaturprüfung | automatisch | nur Weg A, siehe unten |
 | Benachrichtigungen aktiv | an | zum Pausieren, z. B. im Urlaub |
 
 ### Signaturprüfung
@@ -135,6 +149,37 @@ Nuki-App nicht). Deshalb meldet die App standardmäßig auch „Öffnen“. Folg
 aufeinander, gibt es dank Entprellen nur einen Push. Nachteil: Öffnest du selbst per App, kommt ebenfalls ein
 Push.
 
+## Weg B: Nuki Bridge
+
+Für den Fall, dass über den Nuki-Webhook nichts ankommt. Die Nuki Bridge (das Gerät in der Steckdose) meldet
+jede Zustandsänderung ihrer Geräte per HTTP-Callback an eine Adresse. Beim Opener steht im Callback
+`ringactionState: true`, wenn geklingelt wurde.
+
+1. **Weiterleitung prüfen:** In der Oberfläche unter *Weg B* auf „Bridge-Adresse testen“. Meldet der Test eine
+   Weiterleitung auf https, schalte sie in der Verwaltung deines Webspace für diese Domain ab. Die Bridge kann nur
+   http, und einer Weiterleitung folgt sie nicht. Die Oberfläche bleibt trotzdem nur über https erreichbar.
+2. **HTTP-API einschalten:** In der Nuki-App die Bridge öffnen und „HTTP-API“ aktivieren. Danach zeigt die App
+   IP-Adresse, Port (meist 8080) und Token.
+3. **IP-Adresse** unter *Weg B* eintragen, damit die Links stimmen.
+4. **Callback anlegen:** Im Heim-WLAN den Link „Anlegen“ (unter „Bridge-Adresse und Links“) im Browser öffnen
+   und in der Adresszeile `DEIN-BRIDGE-TOKEN` durch den Token ersetzen. Die Bridge antwortet `{"success": true}`.
+   „Anzeigen“ listet die Callbacks, „Entfernen“ löscht einen (id aus der Liste). Pro Bridge gehen höchstens 3.
+5. **Klingeln.** Im Protokoll steht „Bridge · gesendet“.
+
+Wichtig:
+
+- Der **Bridge-Token steuert alle Geräte an der Bridge**, auch ein Smart Lock an der Wohnungstür. Die App bekommt
+  ihn nie zu sehen. Er landet nur im Browserverlauf des Geräts, mit dem du den Link öffnest. Die HTTP-API muss für
+  die Callbacks eingeschaltet bleiben, und wer in deinem Heimnetz den Token kennt, kann die Geräte steuern.
+  Behandle den Token deshalb wie ein Passwort, und Gäste gehören ins Gäste-WLAN.
+- **Im Dauermodus** öffnet der Opener beim Klingeln sofort. Für den Fall, dass die Bridge das nicht als Klingeln
+  meldet, wertet die App standardmäßig auch „Opener öffnet“ im Dauermodus als Klingeln (abschaltbar). Nachteil:
+  Öffnest du im Dauermodus per App, kommt auch ein Push.
+- Meldungen der Bridge zu anderen Geräten speichert die App nicht, sie zählt sie nur. Zustandsänderungen des
+  Openers, die kein Klingeln sind, stehen als „ignoriert“ im Protokoll.
+- Weg A und Weg B können parallel laufen, doppelte Pushes verhindert das Entprellen. Funktioniert Weg B, kann
+  der Nuki-Webhook weg.
+
 ## Zugriffe bei Nuki verwalten
 
 - **API-Tokens** siehst und löschst du in Nuki Web unter *API*. Die App speichert keinen.
@@ -152,22 +197,27 @@ Push.
 
 | Problem | Lösung |
 |---|---|
-| Kein Push beim Klingeln, Test-Push geht | Token eintragen → *Nur prüfen*. Unten steht ein Befund: kein Webhook bzw. FEHLGESCHLAGEN → „Webhook anlegen“. „Nichts angekommen“ → mit „auch Öffnen melden“ neu anlegen. Hilft das nicht: Haustür einmal per Nuki-App öffnen. Kommt dann etwas an, liefert Nuki, nur nicht fürs Klingeln → zusätzlich „auch Gerätestatus melden“ probieren. Kommt gar nichts, liefert Nuki an diese Adresse nichts → Plan B (Bridge-Callback, noch nicht eingebaut). |
+| Kein Push beim Klingeln, Test-Push geht | Token eintragen → *Nur prüfen*. Unten steht ein Befund: kein Webhook bzw. FEHLGESCHLAGEN → „Webhook anlegen“. „Nichts angekommen“ → mit „auch Öffnen melden“ neu anlegen und die Haustür einmal per Nuki-App öffnen. Kommt auch das nicht an, liefert Nuki Web an diesen Webhook nichts → [Weg B](#weg-b-nuki-bridge). |
+| Weg B: kein „Bridge“-Eintrag im Protokoll | „Bridge-Adresse testen“ (Weiterleitung auf https?). Mit „Anzeigen“ prüfen, ob der Callback an der Bridge steht. Zählt *Weg B* Meldungen anderer Geräte, erreicht die Bridge die App. Dann fehlt nur die Klingel-Meldung des Openers (Firmware von Bridge und Opener in der Nuki-App aktualisieren). |
+| Weg B: „Bridge-Adresse testen“ meldet Weiterleitung | In der Verwaltung deines Webspace die Weiterleitung von HTTP auf HTTPS für diese Domain abschalten. |
 | Protokoll zeigt „falsche Adresse“ | Jemand (meist Nuki mit einem alten Webhook) ruft eine veraltete Adresse auf → „Webhook anlegen“ erneuert sie, alte Einträge unter „Nur prüfen“ löschen. |
 | Protokoll zeigt „Pushover fehlt“ oder „Push-Fehler“ | Pushover-Zugang neu eintragen, „Test-Push“ senden. |
 | „abgelehnt (Signatur)“ | Webhook mit Häkchen „neue Webhook-Adresse + neues Secret“ neu anlegen. |
-| „Nuki → Server“ dauert lange | Die Verzögerung entsteht bei Nuki bzw. der Bridge. Plan B wäre der lokale Bridge-Callback (nicht Teil dieser Version). |
+| „bis Server“ dauert lange | Bei Weg A entsteht die Verzögerung bei Nuki. Weg B ist meist schneller. |
 | „Webhook entfernen“ geht nicht | Jede Nuki-Aktion braucht den Token im Feld (er wird nicht gespeichert). |
 | Update per Klick schlägt fehl | Die Meldung nennt den Grund (Repository privat, keine Schreibrechte, `zip` fehlt, GitHub-Limit). Sonst von Hand aktualisieren, siehe [Updates](#updates). |
 | Passwort vergessen | Im Dateimanager `private/nuki-opener-notifier/password.php` löschen und die Seite neu laden; mit neuem Einrichtungscode ein neues Passwort setzen. Alles andere bleibt. |
 | „Kein beschreibbarer Datenordner“ | Im Dateimanager prüfen, ob die oberste Ebene des Webspace bzw. `data/` im App-Ordner beschreibbar ist. |
-| Komplett entfernen | „Webhook entfernen“, dann App-Ordner und Datenordner löschen. |
+| Komplett entfernen | „Webhook entfernen“, an der Bridge den Callback entfernen, dann App-Ordner und Datenordner löschen. |
 
 ## Technik
 
 - **Nuki Web API** `PUT /notification` mit `os: 2` (Webhook), nur für den Opener und nur für die
   Ereignisse `ring` und `open`. Dafür braucht es weder Advanced API noch Polling.
-- Die App antwortet Nuki sofort mit 200 und sendet den Push erst danach (`fastcgi_finish_request`).
+- **Nuki Bridge HTTP-API** `/callback/add` (http, max. 3 pro Bridge). Gepusht wird bei `deviceType` 2 (Opener)
+  mit `ringactionState: true` (Duplikate über `ringactionTimestamp`), wahlweise auch bei `state` 5/7 im
+  Dauermodus (`mode` 3).
+- Die App antwortet sofort mit 200 und sendet den Push erst danach (`fastcgi_finish_request`).
   Doppelte Meldungen werden erkannt, Entprellen per Dateisperre. Aufrufe mit falschem Schlüssel landen
   (höchstens 20 pro Stunde) im Protokoll.
 - **Update**: GitHub-API (`commits/main`) für den neuesten Stand, Download über `codeload.github.com`.
@@ -183,6 +233,7 @@ Quellen: [Nuki Web API (Swagger)](https://api.nuki.io) ·
 [Signatur](https://docs.nuki.io/guide/webhooks/monitoring/) ·
 [Forum: Webhook mit os=2](https://developer.nuki.io/t/unexplained-422-unprocessable-entity-creating-a-notification/19458) ·
 [Forum: Klingeln per Bridge-Callback](https://developer.nuki.io/t/webhook-senden-wenn-es-an-der-tur-klingelt/12667) ·
+[Bridge HTTP-API](https://developer.nuki.io/page/nuki-bridge-http-api-1-13/4/#heading--callback) ·
 [Klingeln im Dauermodus = Öffnen (Nuki Hub)](https://github.com/technyon/nuki_hub/issues/215) ·
 [Pushover API](https://pushover.net/api)
 

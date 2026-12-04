@@ -3,7 +3,8 @@
  * Nuki Door-Opener Push-Notification-Service
  * ==========================================
  * Einziger Einstiegspunkt:
- *   index.php?hook=<geheimer Schlüssel>   Klingel-Meldung von Nuki (POST) → Push aufs Handy
+ *   index.php?hook=<geheimer Schlüssel>   Klingel-Meldung von Nuki Web (POST) → Push aufs Handy
+ *   index.php?bridge=<geheimer Schlüssel> Klingel-Meldung der Nuki Bridge (POST, http) → Push
  *   alles andere                          Weboberfläche (mit Login)
  *
  * Diese Datei und app/ enthalten KEINE Geheimnisse und keinen Nuki-Token.
@@ -28,6 +29,11 @@ app_boot();
 if (isset($_GET['hook']) && is_string($_GET['hook'])) {
     require APP_DIR . '/app/webhook.php';
     webhook_handle($_GET['hook']);
+    exit;
+}
+if (isset($_GET['bridge']) && is_string($_GET['bridge'])) {
+    require APP_DIR . '/app/webhook.php';
+    bridge_handle($_GET['bridge']);
     exit;
 }
 

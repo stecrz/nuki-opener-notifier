@@ -163,19 +163,23 @@ function ui_action(string $a): void
             return;
 
         case 'save_settings':
-            $sounds = pushover_sounds($cfg);
-            $s = &$cfg['settings'];
-            $s['enabled'] = isset($_POST['enabled']);
-            $s['title'] = substr(trim(post('title')), 0, 100) ?: config_defaults()['settings']['title'];
-            $s['message'] = substr(trim(post('message')), 0, 250) ?: config_defaults()['settings']['message'];
-            $s['pushover_sound'] = isset($sounds[post('pushover_sound')]) ? post('pushover_sound') : $s['pushover_sound'];
-            $s['pushover_priority'] = max(-1, min(2, (int)post('pushover_priority')));
-            $s['pushover_ttl_minutes'] = max(0, min(1440, (int)post('pushover_ttl_minutes')));
-            $s['debounce_seconds'] = max(0, min(300, (int)post('debounce_seconds')));
-            $s['signature_mode'] = in_array(post('signature_mode'), ['auto', 'on', 'off'], true) ? post('signature_mode') : 'auto';
-            $s['timezone'] = in_array(post('timezone'), timezone_identifiers_list(), true) ? post('timezone') : $s['timezone'];
-            unset($s);
+            $cfg['settings'] = settings_from_post($cfg['settings'], pushover_sounds($cfg));
             config_save($cfg) ? flash('ok', 'Einstellungen gespeichert.') : flash('bad', 'Speichern fehlgeschlagen.');
+            redirect('settings');
+            return;
+
+        case 'test_push': // mit den Werten im Formular, gespeichert wird nichts
+            $draft = settings_from_post($cfg['settings'], pushover_sounds($cfg));
+            $r = pushover_send(['settings' => $draft] + $cfg, microtime(true), true);
+            $unsaved = $draft != $cfg['settings'] ? ' Noch nicht gespeichert – dauerhaft erst mit „Speichern“.' : '';
+            if (isset($r['skipped'])) {
+                flash('bad', 'Erst den Pushover-Zugang eintragen.');
+            } elseif ($r['http'] === 200) {
+                flash('ok', 'Test-Push gesendet (' . $r['ms'] . ' ms), Ton: ' . ($draft['pushover_sound'] ?: 'Standard') . '.' . $unsaved);
+            } else {
+                flash('bad', 'Pushover-Fehler HTTP ' . $r['http'] . ': ' . ($r['error'] ?? '') . $unsaved);
+            }
+            $GLOBALS['nn_draft'] = $unsaved !== '' ? $draft : null;
             redirect('settings');
             return;
 
@@ -196,22 +200,33 @@ function ui_action(string $a): void
             redirect('pushover');
             return;
 
-        case 'test_push':
-            $sound = post('sound');
-            $r = pushover_send($cfg, microtime(true), true, isset(pushover_sounds($cfg)[$sound]) ? $sound : null);
-            if (isset($r['skipped'])) {
-                flash('bad', 'Erst den Pushover-Zugang eintragen.');
-            } elseif ($r['http'] === 200) {
-                flash('ok', 'Test-Push gesendet (' . $r['ms'] . ' ms). Ton: ' . ($sound ?: $cfg['settings']['pushover_sound']) . '.');
-            } else {
-                flash('bad', 'Pushover-Fehler HTTP ' . $r['http'] . ': ' . ($r['error'] ?? ''));
-            }
-            redirect('settings', isset(pushover_sounds($cfg)[$sound]) ? 'ton=' . rawurlencode($sound) : '');
-            return;
-
         case 'self_test':
             ui_self_test($cfg);
             redirect('status');
+            return;
+
+        case 'save_bridge':
+            $ip = trim(post('bridge_ip'));
+            if ($ip !== '' && preg_match('/^[A-Za-z0-9.\-]{1,100}(:\d{2,5})?$/', $ip) !== 1) {
+                flash('bad', 'Bridge-Adresse ungültig – z. B. 192.168.178.40 oder 192.168.178.40:8080.');
+            } else {
+                $cfg['bridge']['ip'] = $ip;
+                $cfg['bridge']['push_on_open'] = isset($_POST['push_on_open']);
+                config_save($cfg) ? flash('ok', 'Gespeichert.') : flash('bad', 'Speichern fehlgeschlagen.');
+            }
+            redirect('bridge');
+            return;
+
+        case 'bridge_test':
+            ui_bridge_test($cfg);
+            redirect('bridge');
+            return;
+
+        case 'bridge_rotate':
+            $cfg['secrets']['bridge_key'] = random_hex(20);
+            config_save($cfg) ? flash('warn', 'Neue Bridge-Adresse erzeugt. Die alte gilt nicht mehr: Callback an der Bridge entfernen und mit dem neuen Link wieder anlegen.')
+                : flash('bad', 'Speichern fehlgeschlagen.');
+            redirect('bridge');
             return;
 
         case 'clear_log':
@@ -237,6 +252,22 @@ function ui_action(string $a): void
             return;
     }
     redirect();
+}
+
+/** Einstellungen aus dem Formular übernehmen (geprüft); Unbekanntes bleibt wie in $s. */
+function settings_from_post(array $s, array $sounds): array
+{
+    $d = config_defaults()['settings'];
+    $s['enabled'] = isset($_POST['enabled']);
+    $s['title'] = substr(trim(post('title')), 0, 100) ?: $d['title'];
+    $s['message'] = substr(trim(post('message')), 0, 250) ?: $d['message'];
+    $s['pushover_sound'] = isset($sounds[post('pushover_sound')]) ? post('pushover_sound') : $s['pushover_sound'];
+    $s['pushover_priority'] = max(-1, min(2, (int)post('pushover_priority')));
+    $s['pushover_ttl_minutes'] = max(0, min(1440, (int)post('pushover_ttl_minutes')));
+    $s['debounce_seconds'] = max(0, min(300, (int)post('debounce_seconds')));
+    $s['signature_mode'] = in_array(post('signature_mode'), ['auto', 'on', 'off'], true) ? post('signature_mode') : 'auto';
+    $s['timezone'] = in_array(post('timezone'), timezone_identifiers_list(), true) ? post('timezone') : $s['timezone'];
+    return $s;
 }
 
 /**
@@ -328,6 +359,41 @@ function ui_self_test(array $cfg): void
     flash('ok', 'Webhook-Adresse antwortet (HTTP 200 nach ' . $r['ms'] . ' ms), Protokolleintrag folgt.');
 }
 
+/**
+ * Schickt eine Test-Meldung, wie die Bridge sie schickt, an die http-Adresse (ohne Push).
+ * Erkennt eine Weiterleitung auf https, der die Bridge nicht folgen würde.
+ */
+function ui_bridge_test(array $cfg): void
+{
+    $start = microtime(true);
+    $ts = DateTimeImmutable::createFromFormat('U.u', sprintf('%.6F', $start))->format('Y-m-d\TH:i:s.v\Z');
+    $body = (string)json_encode(['_test' => true, 'deviceType' => 2, 'nukiId' => 0, 'mode' => 3, 'state' => 1,
+        'stateName' => 'online', 'batteryCritical' => false, 'ringactionTimestamp' => $ts, 'ringactionState' => true]);
+    $r = http_request('POST', bridge_url((string)$cfg['secrets']['bridge_key']), ['Content-Type: application/json'], $body, 10);
+    if (in_array($r['code'], [301, 302, 303, 307, 308], true)) {
+        flash('bad', 'Der Server leitet http auf https um (HTTP ' . $r['code'] . '). Dem folgt die Bridge nicht. In der Verwaltung deines '
+            . 'Webspace für diese Domain die automatische Weiterleitung von HTTP auf HTTPS abschalten und erneut testen. '
+            . 'Die Weboberfläche bleibt trotzdem nur über https erreichbar, darum kümmert sich die App selbst.');
+        return;
+    }
+    if ($r['code'] !== 200) {
+        flash('bad', 'Bridge-Test fehlgeschlagen: ' . ($r['code'] ? 'HTTP ' . $r['code'] : $r['error'])
+            . '. (Manche Server können sich nicht selbst erreichen – dann einfach klingeln.)');
+        return;
+    }
+    for ($i = 0; $i < 20; $i++) {
+        foreach (read_events(5) as $e) {
+            if (!empty($e['test']) && ($e['source'] ?? '') === 'Bridge' && ($e['event_time'] ?? '') === iso($start)) {
+                flash($e['result'] === 'Test empfangen' ? 'ok' : 'bad', 'Bridge-Adresse über http erreichbar, keine Weiterleitung: Antwort nach '
+                    . $r['ms'] . ' ms, Meldung verarbeitet („' . $e['result'] . '“).');
+                return;
+            }
+        }
+        usleep(250000);
+    }
+    flash('ok', 'Bridge-Adresse antwortet über http (HTTP 200 nach ' . $r['ms'] . ' ms), Protokolleintrag folgt.');
+}
+
 // ------------------------------------------------------------------ Hauptseite
 
 /**
@@ -336,6 +402,9 @@ function ui_self_test(array $cfg): void
  */
 function ui_dashboard(?array $check = null, string $token = '', ?array $notice = null, ?array $update = null): void
 {
+    if (strlen((string)config()['secrets']['bridge_key']) < 32) {
+        ensure_secrets(); // Installationen vor 2.4.0: Bridge-Schlüssel nachrüsten
+    }
     $cfg = config();
     $s = $cfg['settings'];
     $n = $cfg['nuki'];
@@ -349,11 +418,20 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
     $withOpen = $events === [] || in_array('open', $events, true);
     $withState = in_array('smartlock', $events, true);
     $check ??= store_read('nuki-check'); // letzte Prüfung, auch ohne Token sichtbar
+    $draft = flash_cookie()['d']; // nach „Test“: ungespeicherte Werte einmal wieder anzeigen
+    $f = is_array($draft) ? array_replace($s, array_intersect_key($draft, $s)) : $s;
 
     $lastReal = null;
     foreach ($log as $e) {
-        if (empty($e['test']) && isset($e['event_time'])) {
+        if (empty($e['test']) && isset($e['event_time']) && ($e['result'] ?? '') === 'gesendet') {
             $lastReal = $e;
+            break;
+        }
+    }
+    $bridgeLast = null;
+    foreach (read_events(200) as $e) {
+        if (($e['source'] ?? '') === 'Bridge' && empty($e['test']) && !in_array($e['result'] ?? '', ['falsche Adresse', 'Abruf ohne Meldung'], true)) {
+            $bridgeLast = $e;
             break;
         }
     }
@@ -367,11 +445,15 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
 
     $status = status_row('Benachrichtigungen', $s['enabled'] ? 'ok' : 'warn', $s['enabled'] ? 'aktiv' : 'pausiert')
         . status_row('Pushover', $pushoverOk ? 'ok' : 'bad', $pushoverOk ? 'eingerichtet' : 'fehlt – unten eintragen')
-        . status_row('Nuki-Webhook', $hookOk ? 'ok' : 'bad', $hookOk
-            ? 'angelegt für „' . $n['opener_name'] . '“ · ' . $eventText . ' (seit ' . $n['registered_at'] . ')' : 'nicht angelegt – unten verbinden')
+        . status_row('Nuki Bridge', $bridgeLast ? 'ok' : '', $bridgeLast
+            ? 'meldet sich – zuletzt ' . fmt_time((string)$bridgeLast['ts']) . ' („' . ($bridgeLast['result'] ?? '') . '“)'
+            : 'noch keine Meldung – siehe „Weg B: Nuki Bridge“')
+        . status_row('Nuki-Webhook', $hookOk ? 'ok' : ($bridgeLast ? '' : 'bad'), $hookOk
+            ? 'angelegt für „' . $n['opener_name'] . '“ · ' . $eventText . ' (seit ' . $n['registered_at'] . ')'
+            : ($bridgeLast ? 'nicht angelegt – nicht nötig, die Bridge meldet' : 'nicht angelegt – unten verbinden'))
         . status_row('Letztes Klingeln', '', !empty($st['last_ring'])
-            ? fmt_time(iso((float)$st['last_ring'])) . ($lastReal && $lastReal['delay_s'] !== null
-                ? ' · Nuki → Server ' . number_format((float)$lastReal['delay_s'], 1, ',', '') . ' s' : '')
+            ? fmt_time(iso((float)$st['last_ring'])) . (($st['last_ring_source'] ?? '') === 'Bridge' ? ' · über die Bridge' : '')
+                . ($lastReal && $lastReal['delay_s'] !== null ? ' · bis Server ' . number_format((float)$lastReal['delay_s'], 1, ',', '') . ' s' : '')
             : 'noch keins')
         . status_row('Signaturprüfung', $sigText[0], $sigText[1])
         . status_row('Datenordner', data_dir_in_webroot() ? 'warn' : 'ok', data_dir_display()
@@ -385,7 +467,7 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
 <section id="status">
   <h2>Status</h2>
   <table class="status">' . $status . '</table>
-  <details class="secret" open><summary>Webhook-Adresse <span class="tag">GEHEIM</span></summary>
+  <details class="secret"><summary>Webhook-Adresse (Nuki Web) <span class="tag">GEHEIM</span></summary>
     <input type="text" readonly value="' . h(webhook_url((string)$cfg['secrets']['webhook_key'])) . '">
     <p class="hint">An diese Adresse schickt Nuki bei jedem Klingeln eine Meldung, die App sendet daraufhin den Push.
     „Webhook anlegen“ übergibt sie automatisch an Nuki, eintragen musst du sie nirgends. Wer sie kennt, könnte
@@ -400,36 +482,33 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
 <section id="settings">
   <h2>Benachrichtigung</h2>
   <form method="post">' . csrf_field() . '
-    <input type="hidden" name="a" value="save_settings">
-    <label class="check"><input type="checkbox" name="enabled"' . ($s['enabled'] ? ' checked' : '') . '> Benachrichtigungen aktiv</label>
+    <button name="a" value="save_settings" class="default-submit" tabindex="-1" aria-hidden="true">Speichern</button>
+    <label class="check"><input type="checkbox" name="enabled"' . ($f['enabled'] ? ' checked' : '') . '> Benachrichtigungen aktiv</label>
     <div class="row">
-      <div><label>Titel</label><input type="text" name="title" maxlength="100" value="' . h($s['title']) . '"></div>
-      <div><label>Text <span class="hint">{zeit} = Uhrzeit des Klingelns</span></label><input type="text" name="message" maxlength="250" value="' . h($s['message']) . '"></div>
+      <div><label>Titel</label><input type="text" name="title" maxlength="100" value="' . h($f['title']) . '"></div>
+      <div><label>Text <span class="hint">{zeit} = Uhrzeit des Klingelns</span></label><input type="text" name="message" maxlength="250" value="' . h($f['message']) . '"></div>
     </div>
     <div class="row">
-      <div><label>Klingelton</label>' . select('pushover_sound', $sounds, $s['pushover_sound']) . '</div>
+      <div><label>Klingelton</label><div class="combo">' . select('pushover_sound', $sounds, (string)$f['pushover_sound'])
+        . '<button name="a" value="test_push" class="secondary">Test</button></div></div>
       <div><label>Priorität</label>' . select('pushover_priority', [
             '-1' => 'Leise (kein Ton)', '0' => 'Normal (empfohlen)', '1' => 'Hoch – durchbricht Fokus/Nicht stören',
-            '2' => 'Notfall – wiederholt bis bestätigt'], (string)$s['pushover_priority']) . '</div>
+            '2' => 'Notfall – wiederholt bis bestätigt'], (string)$f['pushover_priority']) . '</div>
     </div>
+    <p class="hint">„Test“ schickt einen Test-Push mit den Werten im Formular, auch ungespeicherten. Dauerhaft übernommen wird erst mit „Speichern“.</p>
     <div class="row">
       <div><label>Gültigkeit (Minuten) <span class="hint">nicht zugestellte Pushes verfallen danach; 0 = nie</span></label>
-        <input type="number" name="pushover_ttl_minutes" min="0" max="1440" value="' . (int)$s['pushover_ttl_minutes'] . '"></div>
+        <input type="number" name="pushover_ttl_minutes" min="0" max="1440" value="' . (int)$f['pushover_ttl_minutes'] . '"></div>
       <div><label>Entprellen (Sekunden) <span class="hint">weiteres Klingeln in dieser Zeit → kein neuer Push</span></label>
-        <input type="number" name="debounce_seconds" min="0" max="300" value="' . (int)$s['debounce_seconds'] . '"></div>
+        <input type="number" name="debounce_seconds" min="0" max="300" value="' . (int)$f['debounce_seconds'] . '"></div>
     </div>
     <div class="row">
-      <div><label>Signaturprüfung</label>' . select('signature_mode', [
-            'auto' => 'Automatisch (empfohlen)', 'on' => 'Immer erzwingen', 'off' => 'Aus'], (string)$s['signature_mode']) . '</div>
-      <div><label>Zeitzone</label><input type="text" name="timezone" value="' . h($s['timezone']) . '"></div>
+      <div><label>Signaturprüfung <span class="hint">nur Nuki Web</span></label>' . select('signature_mode', [
+            'auto' => 'Automatisch (empfohlen)', 'on' => 'Immer erzwingen', 'off' => 'Aus'], (string)$f['signature_mode']) . '</div>
+      <div><label>Zeitzone</label><input type="text" name="timezone" value="' . h($f['timezone']) . '"></div>
     </div>
-    <p class="hint">Signaturprüfung: Nuki kann jede Meldung mit einem gemeinsamen Geheimnis unterschreiben, so lässt sich eine Fälschung erkennen. <b>Automatisch</b> lehnt unsignierte Meldungen ab, sobald einmal eine echte, korrekt unterschriebene ankam. Bis dahin schützt die geheime Webhook-Adresse. Einfach auf „Automatisch“ lassen.</p>
-    <button>Speichern</button>
-  </form>
-  <form method="post" class="inline">' . csrf_field() . '
-    <input type="hidden" name="a" value="test_push">
-    <label>Klingelton ausprobieren <span class="hint">sendet einen Test-Push mit diesem Ton und prüft so den Pushover-Zugang; gespeichert wird nichts</span></label>
-    <div class="combo">' . select('sound', $sounds, isset($sounds[(string)($_GET['ton'] ?? '')]) ? (string)$_GET['ton'] : $s['pushover_sound']) . '<button class="secondary">Test-Push</button></div>
+    <p class="hint">Signaturprüfung: Nuki Web kann jede Meldung mit einem gemeinsamen Geheimnis unterschreiben, so lässt sich eine Fälschung erkennen. <b>Automatisch</b> lehnt unsignierte Meldungen ab, sobald einmal eine echte, korrekt unterschriebene ankam. Bis dahin schützt die geheime Webhook-Adresse. Einfach auf „Automatisch“ lassen. Die Bridge kann nicht unterschreiben, dort schützt nur die geheime Adresse.</p>
+    <button name="a" value="save_settings">Speichern</button>
   </form>
 </section>
 
@@ -439,8 +518,8 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
   <form method="post" autocomplete="off">' . csrf_field() . '
     <input type="hidden" name="a" value="save_pushover">
     <div class="row">
-      <div><label>User Key</label><input type="text" name="pushover_user" maxlength="30" autocomplete="off" spellcheck="false" placeholder="30 Zeichen" value="' . h((string)$cfg['secrets']['pushover_user']) . '"></div>
-      <div><label>API Token</label><input type="text" name="pushover_token" maxlength="30" autocomplete="off" spellcheck="false" placeholder="30 Zeichen" value="' . h((string)$cfg['secrets']['pushover_token']) . '"></div>
+      <div><label>User Key</label>' . secret_input('pushover_user', (string)$cfg['secrets']['pushover_user'], 'maxlength="30" placeholder="30 Zeichen"') . '</div>
+      <div><label>API Token</label>' . secret_input('pushover_token', (string)$cfg['secrets']['pushover_token'], 'maxlength="30" placeholder="30 Zeichen"') . '</div>
     </div>
     <button>Prüfen &amp; speichern</button>
   </form>
@@ -454,7 +533,7 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
   danach in Nuki Web wieder löschen.</p>
   <form method="post" action="#nuki" autocomplete="off">' . csrf_field() . '
     <label>Nuki-API-Token <span class="tag">GEHEIM</span> <span class="hint">für jede Aktion nötig; nach „Nur prüfen“ bleibt er stehen, sonst wird das Feld geleert</span></label>
-    <input type="text" name="token" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="' . h($token) . '">
+    ' . secret_input('token', $token) . '
     <div class="row">
       <div><label>Opener-ID <span class="hint">nur nötig bei mehreren Openern</span></label>
         <input type="text" name="opener_id" inputmode="numeric" value="' . ($n['opener_id'] ? (int)$n['opener_id'] : '') . '"></div>
@@ -472,14 +551,17 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
   </form>
 </section>
 
+' . render_bridge($cfg, $bridgeLast, (int)($st['bridge_other'] ?? 0)) . '
+
 <section id="log">
   <h2>Protokoll <span class="hint">letzte 30 Meldungen, neueste oben</span></h2>
   ' . render_events($log) . '
   <form method="post" class="buttons">' . csrf_field() . '
     <button name="a" value="clear_log" class="danger">Protokoll leeren</button>
   </form>
-  <p class="hint">„Nuki → Server“ = Zeit vom Klingeln bis zum Eingang hier; bis aufs iPhone kommen meist unter 1 s dazu.
-  „Test empfangen“ = „Webhook-Adresse testen“ unter Status.</p>
+  <p class="hint">„bis Server“ = Zeit vom Klingeln bis zum Eingang hier; bis aufs iPhone kommen meist unter 1 s dazu.
+  „Bridge“ = Meldung der Nuki Bridge, sonst von Nuki Web. „Test empfangen“ = einer der Adress-Tests (kein Push).
+  „ignoriert“ = die Bridge meldet eine Zustandsänderung des Openers, die kein Klingeln ist.</p>
 </section>
 
 ' . render_stored_data($cfg) . '
@@ -513,17 +595,18 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
 function render_events(array $events): string
 {
     if ($events === []) {
-        return '<p>Noch keine Meldungen. Nach dem Anlegen des Webhooks einmal klingeln.</p>';
+        return '<p>Noch keine Meldungen. Nach dem Einrichten einmal klingeln.</p>';
     }
     $out = '<div class="events">';
     foreach ($events as $e) {
         $push = $e['push'] ?? null;
         $cls = in_array($e['result'] ?? '', ['gesendet', 'Test empfangen'], true) ? 'ok'
-            : (in_array($e['result'] ?? '', ['entprellt', 'doppelt', 'pausiert', 'Abruf ohne Meldung'], true) ? '' : 'bad');
-        $line = fmt_time((string)($e['ts'] ?? '')) . ' · <span class="' . $cls . '">' . h($e['result'] ?? '?') . '</span>'
+            : (in_array($e['result'] ?? '', ['entprellt', 'doppelt', 'pausiert', 'Abruf ohne Meldung', 'ignoriert'], true) ? '' : 'bad');
+        $line = fmt_time((string)($e['ts'] ?? '')) . (!empty($e['source']) ? ' · ' . h($e['source']) : '')
+            . ' · <span class="' . $cls . '">' . h($e['result'] ?? '?') . '</span>'
             . (!empty($e['test']) ? ' (Test)' : '')
             . (!empty($e['event']) ? ' · ' . h($e['event']) : '')
-            . (isset($e['delay_s']) ? ' · Nuki → Server ' . number_format((float)$e['delay_s'], 1, ',', '') . ' s' : '')
+            . (isset($e['delay_s']) ? ' · bis Server ' . number_format((float)$e['delay_s'], 1, ',', '') . ' s' : '')
             . (isset($e['sig']) ? ' · Signatur ' . h($e['sig']) : '')
             . (isset($push['http']) ? ' · Pushover ' . (int)$push['http'] . ' in ' . (int)$push['ms'] . ' ms' : '');
         $headers = array_filter((array)($e['headers'] ?? []), fn($k) => preg_match('/nuki|user-agent|content-type/', (string)$k) === 1, ARRAY_FILTER_USE_KEY);
@@ -595,6 +678,79 @@ function render_check(array $c): string
 
 // ------------------------------------------------------------------ Bausteine
 
+/** Weg B: Klingeln über den Callback der Nuki Bridge. Der Bridge-Token kommt hier nie vor. */
+function render_bridge(array $cfg, ?array $last, int $other): string
+{
+    $b = $cfg['bridge'];
+    $url = bridge_url((string)$cfg['secrets']['bridge_key']);
+    $ip = (string)$b['ip'];
+    $host = $ip === '' ? 'BRIDGE-IP:8080' : (str_contains($ip, ':') ? $ip : $ip . ':8080');
+    $tok = 'DEIN-BRIDGE-TOKEN';
+    $link = fn(string $u) => '<pre><a href="' . h($u) . '" target="_blank" rel="noopener noreferrer">' . h($u) . '</a></pre>';
+    $state = $last
+        ? '<p class="ok">✓ Die Bridge meldet sich – zuletzt ' . h(fmt_time((string)$last['ts'])) . ' („' . h($last['result'] ?? '') . '“).</p>'
+        : '<p class="hint">Bisher keine Klingel-Meldung der Bridge.</p>';
+    if ($other > 0) {
+        $state .= '<p class="hint">Dazu ' . $other . ' Meldungen anderer Geräte an der Bridge (z. B. Smart Lock). Die App speichert sie nicht, sie zählt sie nur. Ankommen tut also schon etwas.</p>';
+    }
+    return '
+<section id="bridge">
+  <h2>Weg B: Nuki Bridge</h2>
+  <p>Die Nuki Bridge meldet das Klingeln direkt aus deinem Heimnetz an diese App. Nuki Web ist dabei nicht beteiligt, einen Token braucht die App nicht.
+  Das ist der Weg, wenn über den Nuki-Webhook nichts ankommt. Beide Wege können gleichzeitig laufen, das Entprellen verhindert doppelte Pushes.</p>
+  ' . $state . '
+  <ol>
+    <li><b>Adresse testen</b> (Knopf unten). Meldet der Test eine Weiterleitung auf https, schalte sie in der Verwaltung deines Webspace für diese Domain ab. Die Bridge kann nur http.</li>
+    <li><b>HTTP-API der Bridge einschalten:</b> In der Nuki-App die Bridge öffnen und „HTTP-API“ aktivieren. Danach zeigt die App IP-Adresse, Port und Token.</li>
+    <li><b>IP-Adresse unten eintragen</b>, damit die Links stimmen.</li>
+    <li><b>Callback anlegen:</b> Im Heim-WLAN den Link „Anlegen“ öffnen (unter „Bridge-Adresse und Links“). In der Adresszeile <code>' . $tok . '</code> durch den Token ersetzen.
+    Die Bridge antwortet mit <code>{"success": true}</code>.</li>
+    <li><b>Klingeln.</b> Im Protokoll steht danach „Bridge · gesendet“.</li>
+  </ol>
+  <div class="flash note"><b>Der Bridge-Token steuert alle Geräte an der Bridge, auch deine Wohnungstür.</b> Nie hier eintragen.
+  Er gehört nur in die Adresszeile im eigenen Heim-WLAN und landet so im Browserverlauf dieses Geräts.
+  Die App bekommt ihn nie: Sie empfängt nur, was die Bridge schickt, und kann nichts steuern.
+  Die HTTP-API muss dafür eingeschaltet bleiben, und wer in deinem Heimnetz den Token kennt, kann die Geräte steuern.
+  Deshalb den Token wie ein Passwort behandeln und Gäste ins Gäste-WLAN lassen.</div>
+  <form method="post" action="#bridge">' . csrf_field() . '
+    <div class="row">
+      <div><label>IP-Adresse der Bridge <span class="hint">steht in der Nuki-App bei der HTTP-API; ohne Angabe wird Port 8080 ergänzt</span></label>
+        <input type="text" name="bridge_ip" maxlength="106" placeholder="192.168.178.40" autocomplete="off" spellcheck="false" value="' . h($ip) . '"></div>
+      <div><label class="check spaced"><input type="checkbox" name="push_on_open"' . (!empty($b['push_on_open']) ? ' checked' : '') . '> im Dauermodus auch „Opener öffnet“ melden</label></div>
+    </div>
+    <p class="hint">Im Dauermodus öffnet der Opener beim Klingeln sofort. Meldet die Bridge das Klingeln nicht als Klingeln, kommt so wenigstens das Öffnen an.
+    Nachteil: Öffnest du im Dauermodus selbst per App, gibt es auch einen Push.</p>
+    <button name="a" value="save_bridge">Speichern</button>
+    <button name="a" value="bridge_test" class="secondary">Bridge-Adresse testen</button>
+  </form>
+  <p class="hint">Der Test schickt eine Meldung, wie die Bridge sie schickt, über http an die Adresse (ohne Push). So zeigt sich, ob der Webspace auf https umleitet. Die Bridge selbst ist dabei nicht beteiligt.</p>
+  <details class="secret"><summary>Bridge-Adresse und Links <span class="tag">GEHEIM</span></summary>
+    <label>Adresse für den Callback <span class="hint">http, nicht https</span></label>
+    <input type="text" readonly value="' . h($url) . '">
+    <label>Anlegen</label>' . $link('http://' . $host . '/callback/add?url=' . rawurlencode($url) . '&token=' . $tok) . '
+    <label>Anzeigen <span class="hint">listet die angelegten Callbacks mit ihrer id</span></label>' . $link('http://' . $host . '/callback/list?token=' . $tok) . '
+    <label>Entfernen <span class="hint">id aus „Anzeigen“</span></label>' . $link('http://' . $host . '/callback/remove?id=0&token=' . $tok) . '
+    <p class="hint">Wer die Adresse kennt, kann falsche Pushes auslösen, aber keine Tür öffnen. Sie geht unverschlüsselt (http) übers Internet, anders kann die Bridge nicht.
+    Pro Bridge gehen höchstens 3 Callbacks.</p>
+    <form method="post" action="#bridge">' . csrf_field() . '<button name="a" value="bridge_rotate" class="danger small">Neue Bridge-Adresse erzeugen</button></form>
+  </details>
+</section>';
+}
+
+/**
+ * Textfeld mit verdecktem Inhalt und „zeigen“-Schalter im Feld. Ohne JavaScript und bewusst
+ * kein Passwort-Feld, damit der Schlüsselbund nicht fragt. Browser ohne Verdeck-Funktion zeigen den Text.
+ */
+function secret_input(string $name, string $value, string $attrs = ''): string
+{
+    static $n = 0;
+    $id = 'reveal-' . (++$n);
+    return '<div class="sf"><input type="checkbox" id="' . $id . '" class="reveal">'
+        . '<input type="text" class="masked" name="' . h($name) . '" value="' . h($value) . '" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"' . ($attrs !== '' ? ' ' . $attrs : '') . '>'
+        . '<label for="' . $id . '" class="eye"><span class="show">zeigen</span><span class="hide">verbergen</span></label></div>';
+}
+
+
 function render_update(?array $u): string
 {
     $inst = update_installed();
@@ -646,27 +802,31 @@ function render_stored_data(array $cfg): string
 
     return '
 <section id="data" class="secret">
-  <h2>Gespeicherte Daten <span class="tag">GEHEIM</span></h2>
+  <details><summary><h2>Gespeicherte Daten</h2> <span class="tag">GEHEIM</span> <span class="hint">zum Aufklappen tippen</span></summary>
   <p class="hint">Alles, was die App speichert, liegt im Datenordner <code>' . $dir . '</code>. Was im Klartext gespeichert ist,
   steht hier im Klartext. Nur das Passwort ist als Hash gespeichert und lässt sich nicht anzeigen.
-  Vor dem Teilen eines Screenshots diesen Abschnitt und die Webhook-Adresse schwärzen.</p>
+  Vor dem Teilen eines Screenshots alles mit <span class="tag">GEHEIM</span> zuklappen oder schwärzen.</p>
 
   <details open><summary><b>config.php – Schlüssel</b> <span class="tag">GEHEIM</span></summary>
   <table>'
-        . $row('Webhook-Schlüssel', 'Teil der Webhook-Adresse, an die Nuki das Klingeln meldet', $val($sec['webhook_key']))
+        . $row('Webhook-Schlüssel', 'Teil der Webhook-Adresse, an die Nuki Web das Klingeln meldet', $val($sec['webhook_key']))
+        . $row('Bridge-Schlüssel', 'Teil der Bridge-Adresse, an die die Nuki Bridge das Klingeln meldet', $val($sec['bridge_key']))
         . $row('Nuki-Secret', 'damit unterschreibt Nuki seine Meldungen (Signaturprüfung)', $val($sec['nuki_secret']))
         . $row('Sitzungs-Schlüssel', 'unterschreibt dein Login-Cookie; „Auf allen Geräten abmelden“ erzeugt einen neuen', $val($sec['session_key']))
         . $row('Pushover User Key', 'dein Pushover-Konto (Empfänger)', $val($sec['pushover_user']))
         . $row('Pushover API Token', 'deine Pushover-App „Haustür“ (Absender)', $val($sec['pushover_token']))
         . '</table></details>
 
-  <details open><summary><b>config.php – Nuki-Verbindung</b></summary>
+  <details open><summary><b>config.php – Nuki-Verbindung und Bridge</b></summary>
   <table>'
         . $row('Opener', 'Gerät, für das der Webhook angelegt ist', $val($n['opener_id'] ? $n['opener_name'] . ' (ID ' . $n['opener_id'] . ')' : ''))
         . $row('Webhook-ID bei Nuki', 'zum Erneuern/Entfernen', $val($n['notification_id']))
         . $row('Angelegt', '', $val($n['registered_at']))
         . $row('Ereignisse', 'worauf Nuki meldet', $val(implode(', ', (array)$n['events'])))
         . $row('Nuki-API-Token', 'wird nie gespeichert', '<span class="hint">– nicht gespeichert –</span>')
+        . $row('Bridge-IP', 'nur für die Links unter „Weg B“', $val($cfg['bridge']['ip']))
+        . $row('Öffnen im Dauermodus melden', 'Bridge', $val(!empty($cfg['bridge']['push_on_open']) ? 'ja' : 'nein'))
+        . $row('Bridge-Token', 'wird nie gespeichert und nie hier eingegeben', '<span class="hint">– nicht gespeichert –</span>')
         . '</table></details>
 
   <details open><summary><b>config.php – Einstellungen</b> <span class="hint">bearbeiten unter „Benachrichtigung“</span></summary>'
@@ -682,12 +842,42 @@ function render_stored_data(array $cfg): string
   <p><code>state.php</code> – Zustand für Entprellen und Signaturprüfung:</p>' . $json($state) . '
   <p><code>login-guard.php</code> – Fehlversuche beim Login (IP-Adressen, 15 Minuten):</p>' . $json(store_read('login-guard') ?? []) . '
   </details>
+  </details>
 </section>';
 }
 
-/** Kurzbefund: Kam das letzte Klingeln aus dem Nuki-Protokoll hier an? */
+/** Kurzbefund: Kam das letzte Klingeln aus dem Nuki-Protokoll hier an – und liefert Nuki Web überhaupt? */
 function check_diagnosis(array $c): string
 {
+    $first = function (int $action) use ($c): ?int {
+        foreach ($c['log'] as $l) {
+            if ((int)($l['action'] ?? 0) === $action) {
+                return strtotime((string)($l['date'] ?? '')) ?: null;
+            }
+        }
+        return null;
+    };
+    $ring = $first(224);
+    $open = $first(3);
+    $any = $web = 0; // letzte echte Meldung (egal woher) bzw. von Nuki Web
+    $bridge = false;
+    foreach (read_events(300) as $e) {
+        if (!empty($e['test']) || !in_array($e['result'] ?? '', ['gesendet', 'entprellt', 'doppelt', 'pausiert', 'Pushover fehlt', 'Push-Fehler', 'leer', 'abgelehnt (Signatur)'], true)) {
+            continue; // zählt nur, was als Meldung eines Ereignisses ankam
+        }
+        $t = (int)strtotime((string)($e['ts'] ?? ''));
+        $any = max($any, $t);
+        if (($e['source'] ?? '') === 'Bridge') {
+            $bridge = true;
+        } else {
+            $web = max($web, $t);
+        }
+    }
+    $bridgeHint = ' → <a href="#bridge">Weg B: Nuki Bridge</a>';
+    if ($ring !== null && $any >= $ring - 30) {
+        return '<p class="flash ok">Das letzte Klingeln (' . h(fmt_time(date('c', $ring))) . ') kam hier an.</p>';
+    }
+
     $own = null;
     foreach ($c['notifications'] as $x) {
         if (in_array((string)($x['notificationId'] ?? ''), $c['own_ids'], true)) {
@@ -695,45 +885,34 @@ function check_diagnosis(array $c): string
         }
     }
     if ($own === null) {
-        return '<p class="flash bad">Für diese Installation ist bei Nuki kein Webhook angemeldet → „Webhook anlegen“.</p>';
+        return $bridge ? '<p class="hint">Kein Nuki-Webhook angemeldet – nicht nötig, die Bridge meldet.</p>'
+            : '<p class="flash bad">Für diese Installation ist bei Nuki kein Webhook angemeldet → „Webhook anlegen“ oder <a href="#bridge">Weg B: Nuki Bridge</a>.</p>';
     }
     if ((int)($own['status'] ?? 0) === 2) {
         return '<p class="flash bad">Nuki führt den Webhook als FEHLGESCHLAGEN → neu anlegen und unten im Protokoll nach Fehlern schauen.</p>';
-    }
-    $ring = null;
-    foreach ($c['log'] as $l) {
-        if ((int)($l['action'] ?? 0) === 224) {
-            $ring = strtotime((string)($l['date'] ?? '')) ?: null;
-            break;
-        }
-    }
-    $since = strtotime((string)config()['nuki']['registered_at']) ?: 0;
-    if ($ring === null || $ring < $since) {
-        return '<p class="hint">Seit dem Anlegen des Webhooks hat Nuki noch kein Klingeln protokolliert – einmal klingeln und erneut prüfen.</p>';
-    }
-    $received = 0;
-    foreach (read_events(200) as $e) {
-        if (empty($e['test']) && !in_array($e['result'] ?? '', ['falsche Adresse', 'Abruf ohne Meldung'], true)) {
-            $received = max($received, (int)strtotime((string)($e['ts'] ?? '')));
-        }
-    }
-    if ($received >= $ring - 30) {
-        return '<p class="flash ok">Das letzte Klingeln (' . h(fmt_time(date('c', $ring))) . ') kam hier an.</p>';
     }
     $events = [];
     foreach ((array)($own['settings'] ?? []) as $set) {
         $events = array_merge($events, (array)($set['triggerEvents'] ?? []));
     }
+    $since = strtotime((string)config()['nuki']['registered_at']) ?: 0;
+    $init = (int)($own['status'] ?? 0) === 0 ? ' Nuki führt ihn weiter als „init“, hat ihn also offenbar nie benutzt.' : '';
+
+    // Öffnen ist angemeldet, kam aber nicht an → Nuki Web liefert an diesen Webhook gar nichts.
+    if (in_array('open', $events, true) && $open !== null && $open >= $since && $web < $open - 30) {
+        return '<div class="flash bad">Nuki Web liefert an diesen Webhook nichts: Um ' . h(fmt_time(date('c', $open)))
+            . ' wurde der Opener geöffnet, angemeldet ist „Öffnen“, angekommen ist nichts.' . h($init)
+            . ($bridge ? ' Die Bridge meldet sich bereits – den Webhook kannst du entfernen.' : $bridgeHint . '.') . '</div>';
+    }
+    if ($ring === null || $ring < $since) {
+        return '<p class="hint">Seit dem Anlegen des Webhooks hat Nuki noch kein Klingeln protokolliert – einmal klingeln und erneut prüfen.</p>';
+    }
     $msg = 'Nuki hat um ' . fmt_time(date('c', $ring)) . ' ein Klingeln protokolliert, hier kam aber nichts an. ';
     if (!in_array('open', $events, true)) {
         return '<p class="flash bad">' . h($msg . 'Webhook mit Häkchen „auch Öffnen melden“ erneuern: Im Dauermodus schickt Nuki die Klingel-Mitteilung offenbar nicht.') . '</p>';
     }
-    return '<div class="flash bad">' . h($msg) . 'So findest du heraus, woran es liegt:<ol>'
-        . '<li><b>Haustür einmal per Nuki-App öffnen.</b> Erscheint danach unten im Protokoll eine Meldung, liefert Nuki an diese Adresse – nur eben nicht fürs Klingeln.'
-        . ' Dann Webhook mit „auch Gerätestatus melden“ erneuern und erneut klingeln. Erscheint nichts, liefert Nuki an diese Adresse gar nichts.</li>'
-        . '<li><b>Klingel-Benachrichtigung der Nuki-App einschalten</b> (Opener → Benachrichtigungen → Klingeln) und klingeln. Kommt auch dort nichts, '
-        . 'erzeugt Nuki für diesen Opener keine Klingel-Mitteilungen.</li></ol>'
-        . 'Kommt in beiden Fällen nichts, bleibt der Weg über die Nuki Bridge (Anleitung → Fehlersuche).</div>';
+    return '<div class="flash bad">' . h($msg) . 'Test: Haustür einmal per Nuki-App öffnen und erneut prüfen. Kommt auch das nicht an, liefert Nuki Web an diesen Webhook nichts'
+        . $bridgeHint . '.</div>';
 }
 
 function page(string $title, string $body, bool $nav = false): void
@@ -749,7 +928,7 @@ function page(string $title, string $body, bool $nav = false): void
             $flashes .= $div;
         }
     }
-    $menu = $nav ? '<nav><a href="#status">Status</a><a href="#settings">Benachrichtigung</a><a href="#pushover">Pushover</a><a href="#nuki">Nuki</a><a href="#log">Protokoll</a><a href="#data">Daten</a><a href="#account">Konto</a><a href="#update">Update</a><a href="#anleitung">Anleitung</a></nav>' : '';
+    $menu = $nav ? '<nav><a href="#status">Status</a><a href="#settings">Benachrichtigung</a><a href="#pushover">Pushover</a><a href="#nuki">Nuki</a><a href="#bridge">Bridge</a><a href="#log">Protokoll</a><a href="#data">Daten</a><a href="#account">Konto</a><a href="#update">Update</a><a href="#anleitung">Anleitung</a></nav>' : '';
     respond(200, '<!doctype html>
 <html lang="de"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -815,9 +994,10 @@ function flash(string $type, string $msg): void
  */
 function redirect(string $anchor = '', string $query = ''): void
 {
-    if (!empty($GLOBALS['nn_flash']) && session_key() !== '') {
-        $list = array_map(fn($f) => [$f[0], $f[1], $anchor], $GLOBALS['nn_flash']);
-        $v = rtrim(strtr(base64_encode((string)json_encode($list)), '+/', '-_'), '=');
+    $draft = $GLOBALS['nn_draft'] ?? null;
+    if ((!empty($GLOBALS['nn_flash']) || $draft !== null) && session_key() !== '') {
+        $list = array_map(fn($f) => [$f[0], $f[1], $anchor], $GLOBALS['nn_flash'] ?? []);
+        $v = rtrim(strtr(base64_encode((string)json_encode(['f' => $list, 'd' => $draft])), '+/', '-_'), '=');
         cookie_set('nn_flash', $v . '.' . hash_hmac('sha256', 'flash|' . $v, session_key()), time() + 120);
     }
     header('Location: ' . app_base_url() . ($query !== '' ? '?' . $query : '') . ($anchor !== '' ? '#' . $anchor : ''), true, 303);
@@ -825,17 +1005,28 @@ function redirect(string $anchor = '', string $query = ''): void
 
 function flash_take(): array
 {
-    $list = $GLOBALS['nn_flash'] ?? [];
+    return array_merge(flash_cookie()['f'], $GLOBALS['nn_flash'] ?? []);
+}
+
+/** Inhalt des Meldungs-Cookies (einmalig, wird beim Lesen gelöscht): f = Meldungen, d = Formular-Entwurf. */
+function flash_cookie(): array
+{
+    static $data = null;
+    if ($data !== null) {
+        return $data;
+    }
+    $data = ['f' => [], 'd' => null];
     $c = (string)($_COOKIE['nn_flash'] ?? '');
     if ($c !== '') {
         cookie_set('nn_flash', '', time() - 3600);
         [$v, $mac] = explode('.', $c, 2) + ['', ''];
         if (session_key() !== '' && hash_equals(hash_hmac('sha256', 'flash|' . $v, session_key()), $mac)) {
             $stored = json_decode((string)base64_decode(strtr($v, '-_', '+/')), true);
-            $list = array_merge(is_array($stored) ? $stored : [], $list);
+            $data['f'] = is_array($stored['f'] ?? null) ? $stored['f'] : [];
+            $data['d'] = is_array($stored['d'] ?? null) ? $stored['d'] : null;
         }
     }
-    return $list;
+    return $data;
 }
 
 const CSS = <<<'CSS'
@@ -860,7 +1051,7 @@ form.inline{margin-top:18px;padding-top:4px;border-top:1px solid var(--line)}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}@media (max-width:600px){.row{grid-template-columns:1fr}label.spaced{margin-top:12px}}
 table{width:100%;border-collapse:collapse;font-size:13.5px}th,td{text-align:left;padding:6px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
 table.status td:first-child{color:var(--muted);width:34%}
-.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.flash.warn{border-color:var(--warn)}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.flash.warn,.flash.note{border-color:var(--warn)}.flash.note b{color:var(--warn)}
 .flash{padding:10px 14px;border-radius:10px;margin:12px 0;border:1px solid;background:var(--card)}
 code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;word-break:break-all}
 pre{white-space:pre-wrap;background:var(--bg);padding:8px;border-radius:8px;margin:6px 0}
@@ -871,5 +1062,12 @@ pre.scroll{max-height:220px;overflow:auto}button.small{padding:4px 10px;font-siz
 ul.targets li{padding-bottom:6px;border-bottom:1px solid var(--line)}
 summary h2{display:inline}#data details{margin:10px 0}#data details summary{padding:4px 0}
 .flash ol{margin:6px 0 0;padding-left:20px}.check-result .ok,.check-result .warn{font-weight:600}
+.sf{position:relative}.sf input.masked{padding-right:92px;-webkit-text-security:disc}
+.sf input.reveal{position:absolute;opacity:0;width:1px;height:1px;margin:0;pointer-events:none}
+.sf .eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);margin:0;padding:3px 8px;border-radius:6px;font-size:13px;font-weight:600;color:var(--accent);cursor:pointer;background:var(--card);border:1px solid var(--line)}
+.sf .eye .hide,.sf input.reveal:checked~.eye .show{display:none}.sf input.reveal:checked~.eye .hide{display:inline}
+.sf input.reveal:checked~input.masked{-webkit-text-security:none}.sf input.reveal:focus-visible~.eye{outline:2px solid var(--accent)}
+@supports not (-webkit-text-security:disc){.sf .eye{display:none}.sf input.masked{padding-right:10px}}
+.default-submit{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}
 .doc h3{font-size:16px;margin:22px 0 6px}.doc h4{font-size:15px}.doc table{margin:8px 0}.doc a{color:var(--accent)}
 CSS;

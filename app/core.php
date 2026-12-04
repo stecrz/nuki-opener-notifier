@@ -6,7 +6,7 @@
 declare(strict_types=1);
 defined('NN_APP') || exit;
 
-const NN_VERSION = '2.3.0';
+const NN_VERSION = '2.4.0';
 const NN_GUARD = "<?php exit; ?>\n"; // erste Zeile jeder Datendatei: im Browser kommt nichts heraus
 
 // ------------------------------------------------------------------ Datenordner
@@ -143,8 +143,8 @@ nuki-check.php   Letzte Prüfung bei Nuki (Geräte-Namen, Opener-Protokoll, Push
 backup.zip       App-Version vor dem letzten Update (nur Programmcode, keine Daten).
 
 Alle .php-Dateien beginnen mit "<?php exit; ?>" und geben im Browser nichts preis.
-Komplett zurücksetzen: vorher in der Weboberfläche den Nuki-Webhook entfernen,
-dann diesen Ordner löschen.
+Komplett zurücksetzen: vorher in der Weboberfläche den Nuki-Webhook entfernen
+und an der Nuki Bridge den Callback, dann diesen Ordner löschen.
 
 TXT;
 
@@ -265,6 +265,7 @@ function config_defaults(): array
         // GEHEIM – erzeugt bzw. eingetragen über die Weboberfläche
         'secrets' => [
             'webhook_key'    => '', // Teil der Webhook-Adresse (40 Hex-Zeichen)
+            'bridge_key'     => '', // Teil der Bridge-Adresse (40 Hex-Zeichen)
             'nuki_secret'    => '', // Signatur-Secret für Nuki (40 Hex-Zeichen)
             'session_key'    => '', // signiert Login-Cookies (64 Hex-Zeichen)
             'pushover_user'  => '', // Pushover User Key (30 Zeichen)
@@ -288,6 +289,10 @@ function config_defaults(): array
             'registered_at'   => '',
             'events'          => [], // bei Nuki angemeldete Ereignisse, z. B. ["ring","open"]
         ],
+        'bridge' => [
+            'ip'           => '',   // IP der Nuki Bridge im Heimnetz (nur für die Links in der Anleitung)
+            'push_on_open' => true, // im Dauermodus auch „Opener öffnet“ als Klingeln werten
+        ],
     ];
 }
 
@@ -295,7 +300,7 @@ const CONFIG_COMMENT = <<<'TXT'
 Nuki Door-Opener Push-Notification-Service – Einstellungen
 Wird von der Weboberfläche geschrieben. Von Hand nur ändern, wenn nötig (gültiges JSON).
 ==== GEHEIM: der komplette Block "secrets" – beim Teilen schwärzen ====
-"settings" und "nuki" sind unkritisch.
+"settings", "nuki" und "bridge" sind unkritisch.
 TXT;
 
 function config(bool $reload = false): array
@@ -364,11 +369,12 @@ function http_request(string $method, string $url, array $headers = [], ?string 
         unset($ch);
     } else {
         $ctx = stream_context_create(['http' => [
-            'method'        => $method,
-            'header'        => implode("\r\n", $headers),
-            'content'       => $body ?? '',
-            'timeout'       => $timeout,
-            'ignore_errors' => true,
+            'method'          => $method,
+            'header'          => implode("\r\n", $headers),
+            'content'         => $body ?? '',
+            'timeout'         => $timeout,
+            'ignore_errors'   => true,
+            'follow_location' => 0, // wie cURL: Weiterleitungen nicht folgen
         ]]);
         $resp = @file_get_contents($url, false, $ctx);
         $rh = function_exists('http_get_last_response_headers') ? (http_get_last_response_headers() ?? []) : ($http_response_header ?? []);
@@ -408,6 +414,12 @@ function app_base_url(): string
 function webhook_url(string $key): string
 {
     return app_base_url() . 'index.php?hook=' . $key;
+}
+
+/** Adresse für den Callback der Nuki Bridge – immer http, https kann die Bridge nicht. */
+function bridge_url(string $key): string
+{
+    return 'http://' . substr(app_base_url(), strpos(app_base_url(), '://') + 3) . 'index.php?bridge=' . $key;
 }
 
 // ------------------------------------------------------------------ Sonstiges

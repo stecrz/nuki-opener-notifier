@@ -69,6 +69,7 @@ function ensure_secrets(): bool
     $s = &$cfg['secrets'];
     $s['webhook_key'] = strlen((string)$s['webhook_key']) >= 32 ? $s['webhook_key'] : random_hex(20);
     $s['nuki_secret'] = strlen((string)$s['nuki_secret']) >= 32 ? $s['nuki_secret'] : random_hex(20);
+    $s['bridge_key'] = strlen((string)$s['bridge_key']) >= 32 ? $s['bridge_key'] : random_hex(20);
     $s['session_key'] = strlen((string)$s['session_key']) >= 64 ? $s['session_key'] : random_hex(32);
     unset($s);
     return config_save($cfg);
