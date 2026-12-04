@@ -122,16 +122,34 @@ Einstellungen, Passwort und Webhook bleiben in beiden Fällen erhalten, weil sie
 des App-Ordners liegen. Nur wenn der Status meldet „Datenordner liegt im App-Ordner“, beim Update von Hand
 `data/` nicht löschen.
 
+## Push beim Klingeln: Aus, Normal, Wichtig
+
+Ganz oben in der Oberfläche, ein Tipp genügt:
+
+| Stufe | Was passiert |
+|---|---|
+| 🔕 Aus | kein Push, das Klingeln steht nur im Protokoll („pausiert“) |
+| 🔔 Normal | Push mit Ton (Pushover-Priorität 0) |
+| 📣 Wichtig | laut, auch bei Stummschalter und Fokus (Priorität 1 als Critical Alert) |
+
+Einmal am iPhone einstellen:
+
+- Für „Wichtig“: in der Pushover-App unter Einstellungen „Critical Alerts“ für **High Priority** einschalten. iOS fragt
+  einmal nach der Erlaubnis. Ohne das kommt „Wichtig“ als normaler Push mit Ton.
+- Vorlesen über AirPods ist eine Apple-Einstellung: iPhone-Einstellungen → Mitteilungen → „Mitteilungen ankündigen“,
+  dort Pushover einschalten. Das gilt unabhängig von der Stufe.
+
+Tipp: Die Oberfläche als Lesezeichen oder auf dem Home-Bildschirm ablegen (Safari → Teilen → „Zum Home-Bildschirm“).
+Die Anmeldung hält 30 Tage.
+
 ## Einstellungen
 
 | Einstellung | Standard | Bedeutung |
 |---|---|---|
 | Klingelton | `bike` | dezente Fahrradklingel, klingt anders als die iOS-Töne. Eigene Töne (z. B. Ding-Dong) unter pushover.net hochladen, sie erscheinen dann in der Auswahl. „Test“ daneben schickt einen Test-Push mit den Werten im Formular; gespeichert wird erst mit „Speichern“, bis zum Neuladen bleibt die Auswahl stehen. |
-| Priorität | 0 (normal) | −1 leise · 1 durchbricht Fokus/Nicht stören · 2 Notfall, wiederholt alle 30 s bis bestätigt (max. 5 min) |
-| Gültigkeit | 10 min | nicht zugestellte Pushes verfallen danach (gilt nicht für Notfall) |
+| Gültigkeit | 10 min | nicht zugestellte Pushes verfallen danach |
 | Entprellen | 15 s | weiteres Klingeln innerhalb dieser Zeit löst keinen neuen Push aus |
 | Signaturprüfung | automatisch | nur Weg A, siehe unten |
-| Benachrichtigungen aktiv | an | zum Pausieren, z. B. im Urlaub |
 
 ### Signaturprüfung
 

@@ -169,6 +169,17 @@ function ui_action(string $a): void
             redirect();
             return;
 
+        case 'mode_off':
+        case 'mode_normal':
+        case 'mode_high': // Schnellschalter: Aus = kein Push, Normal = Priorität 0, Wichtig = Priorität 1
+            $cfg['settings']['enabled'] = $a !== 'mode_off';
+            if ($a !== 'mode_off') {
+                $cfg['settings']['pushover_priority'] = $a === 'mode_high' ? 1 : 0;
+            }
+            config_save($cfg) || flash('bad', 'Speichern fehlgeschlagen.');
+            redirect('mode');
+            return;
+
         case 'save_settings':
             $cfg['settings'] = settings_from_post($cfg['settings'], pushover_sounds($cfg));
             config_save($cfg) ? flash('ok', 'Einstellungen gespeichert.') : flash('bad', 'Speichern fehlgeschlagen.');
@@ -291,11 +302,9 @@ function ui_action(string $a): void
 function settings_from_post(array $s, array $sounds): array
 {
     $d = config_defaults()['settings'];
-    $s['enabled'] = isset($_POST['enabled']);
     $s['title'] = substr(trim(post('title')), 0, 100) ?: $d['title'];
     $s['message'] = substr(trim(post('message')), 0, 250) ?: $d['message'];
     $s['pushover_sound'] = isset($sounds[post('pushover_sound')]) ? post('pushover_sound') : $s['pushover_sound'];
-    $s['pushover_priority'] = max(-1, min(2, (int)post('pushover_priority')));
     $s['pushover_ttl_minutes'] = max(0, min(1440, (int)post('pushover_ttl_minutes')));
     $s['debounce_seconds'] = max(0, min(300, (int)post('debounce_seconds')));
     $s['signature_mode'] = in_array(post('signature_mode'), ['auto', 'on', 'off'], true) ? post('signature_mode') : 'auto';
@@ -460,8 +469,7 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
             : ['', 'automatisch – noch offen, Nuki hat bisher keine signierte Meldung geschickt'],
     };
 
-    $status = status_row('Benachrichtigungen', $s['enabled'] ? 'ok' : 'warn', $s['enabled'] ? 'aktiv' : 'pausiert')
-        . status_row('Pushover', $pushoverOk ? 'ok' : 'bad', $pushoverOk ? 'eingerichtet' : 'fehlt – unten eintragen')
+    $status = status_row('Pushover', $pushoverOk ? 'ok' : 'bad', $pushoverOk ? 'eingerichtet' : 'fehlt – unten eintragen')
         . status_row('Nuki Bridge', $bridgeLast ? 'ok' : '', $bridgeLast
             ? 'meldet sich – zuletzt ' . fmt_time((string)$bridgeLast['ts']) . ' („' . ($bridgeLast['result'] ?? '') . '“)'
             : 'noch keine Meldung – siehe „Weg B: Nuki Bridge“')
@@ -480,7 +488,20 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
             . (function_exists('fastcgi_finish_request') ? ' · schnelle Antwort an Nuki' : ' · ohne PHP-FPM (etwas langsamer)')
             . (function_exists('curl_init') ? '' : ' · ohne cURL'));
 
+    $mode = !$s['enabled'] ? 'off' : ((int)$s['pushover_priority'] >= 1 ? 'high' : 'normal');
+    $modeBtn = fn(string $m, string $label) => '<button name="a" value="mode_' . $m . '"' . ($m === $mode ? ' class="on" aria-pressed="true"' : ' aria-pressed="false"') . '>' . $label . '</button>';
     $html = '
+<section id="mode">
+  <h2>Push beim Klingeln</h2>
+  <form method="post" action="#mode" class="seg">' . csrf_field() . $modeBtn('off', '🔕 Aus') . $modeBtn('normal', '🔔 Normal') . $modeBtn('high', '📣 Wichtig') . '</form>
+  <p class="hint">' . ['off' => 'Kein Push. Das Klingeln steht nur im Protokoll.', 'normal' => 'Push mit Ton.',
+        'high' => 'Laut, auch bei Stummschalter und Fokus.'][$mode] . '</p>
+  <details><summary class="hint">Am iPhone einstellen</summary><ul class="hint">
+    <li>Für „Wichtig“: Pushover-App → Einstellungen → „Critical Alerts“ für High Priority einschalten.</li>
+    <li>Vorlesen über AirPods: iPhone-Einstellungen → Mitteilungen → „Mitteilungen ankündigen“, dort Pushover einschalten (Apple-Einstellung, gilt für alle Stufen).</li>
+  </ul></details>
+</section>
+
 <section id="status">
   <h2>Status</h2>
   <table class="status">' . $status . '</table>
@@ -500,7 +521,6 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
   <h2>Benachrichtigung</h2>
   <form method="post">' . csrf_field() . '
     <button name="a" value="save_settings" class="default-submit" tabindex="-1" aria-hidden="true">Speichern</button>
-    <label class="check"><input type="checkbox" name="enabled"' . ($f['enabled'] ? ' checked' : '') . '> Benachrichtigungen aktiv</label>
     <div class="row">
       <div><label>Titel</label><input type="text" name="title" maxlength="100" value="' . h($f['title']) . '"></div>
       <div><label>Text <span class="hint">{zeit} = Uhrzeit des Klingelns</span></label><input type="text" name="message" maxlength="250" value="' . h($f['message']) . '"></div>
@@ -508,23 +528,20 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
     <div class="row">
       <div><label>Klingelton</label><div class="combo">' . select('pushover_sound', $sounds, (string)$f['pushover_sound'])
         . '<button name="a" value="test_push" class="secondary">Test</button></div></div>
-      <div><label>Priorität</label>' . select('pushover_priority', [
-            '-1' => 'Leise (kein Ton)', '0' => 'Normal (empfohlen)', '1' => 'Hoch – durchbricht Fokus/Nicht stören',
-            '2' => 'Notfall – wiederholt bis bestätigt'], (string)$f['pushover_priority']) . '</div>
-    </div>
-    <p class="hint">„Test“ schickt einen Test-Push mit den Werten im Formular, auch ungespeicherten. Dauerhaft übernommen wird erst mit „Speichern“.</p>
-    <div class="row">
-      <div><label>Gültigkeit (Minuten) <span class="hint">nicht zugestellte Pushes verfallen danach; 0 = nie</span></label>
+      <div><label>Gültigkeit (Minuten) <span class="hint">nicht zugestellte Pushes verfallen; 0 = nie</span></label>
         <input type="number" name="pushover_ttl_minutes" min="0" max="1440" value="' . (int)$f['pushover_ttl_minutes'] . '"></div>
-      <div><label>Entprellen (Sekunden) <span class="hint">weiteres Klingeln in dieser Zeit → kein neuer Push</span></label>
+    </div>
+    <p class="hint">„Test“ schickt einen Push mit den Werten im Formular und der Stufe oben. Übernommen wird erst mit „Speichern“.</p>
+    <div class="row">
+      <div><label>Entprellen (Sekunden) <span class="hint">weiteres Klingeln → kein neuer Push</span></label>
         <input type="number" name="debounce_seconds" min="0" max="300" value="' . (int)$f['debounce_seconds'] . '"></div>
+      <div><label>Zeitzone</label><input type="text" name="timezone" value="' . h($f['timezone']) . '"></div>
     </div>
     <div class="row">
       <div><label>Signaturprüfung <span class="hint">nur Nuki Web</span></label>' . select('signature_mode', [
             'auto' => 'Automatisch (empfohlen)', 'on' => 'Immer erzwingen', 'off' => 'Aus'], (string)$f['signature_mode']) . '</div>
-      <div><label>Zeitzone</label><input type="text" name="timezone" value="' . h($f['timezone']) . '"></div>
     </div>
-    <p class="hint">Signaturprüfung: Nuki Web kann jede Meldung mit einem gemeinsamen Geheimnis unterschreiben, so lässt sich eine Fälschung erkennen. <b>Automatisch</b> lehnt unsignierte Meldungen ab, sobald einmal eine echte, korrekt unterschriebene ankam. Bis dahin schützt die geheime Webhook-Adresse. Einfach auf „Automatisch“ lassen. Die Bridge kann nicht unterschreiben, dort schützt nur die geheime Adresse.</p>
+    <p class="hint">„Automatisch“ lehnt unsignierte Meldungen ab, sobald einmal eine signierte von Nuki Web kam. Einfach so lassen.</p>
     <div class="actions"><button name="a" value="save_settings">Speichern</button></div>
   </form>
 </section>
@@ -1052,7 +1069,7 @@ function page(string $title, string $body, bool $nav = false): void
             $flashes .= $div;
         }
     }
-    $menu = $nav ? '<nav><a href="#status">Status</a><a href="#settings">Benachrichtigung</a><a href="#pushover">Pushover</a><a href="#nuki">Nuki</a><a href="#bridge">Bridge</a><a href="#log">Protokoll</a><a href="#data">Daten</a><a href="#account">Konto</a><a href="#update">Update</a><a href="#anleitung">Anleitung</a></nav>' : '';
+    $menu = $nav ? '<nav><a href="#mode">Push</a><a href="#status">Status</a><a href="#settings">Benachrichtigung</a><a href="#pushover">Pushover</a><a href="#nuki">Nuki</a><a href="#bridge">Bridge</a><a href="#log">Protokoll</a><a href="#data">Daten</a><a href="#account">Konto</a><a href="#update">Update</a><a href="#anleitung">Anleitung</a></nav>' : '';
     respond(200, '<!doctype html>
 <html lang="de"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1221,6 +1238,7 @@ label.check{display:flex;gap:8px;align-items:center}label.spaced{margin-top:38px
 button{padding:9px 14px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:#fff;font:inherit;font-weight:600;cursor:pointer;margin:14px 8px 0 0}
 button.secondary{background:transparent;color:var(--accent)}button.danger{background:transparent;border-color:var(--bad);color:var(--bad)}
 .combo{display:flex;gap:8px;align-items:center}.combo button{margin:0;white-space:nowrap}
+.seg{display:flex;border:1px solid var(--accent);border-radius:10px;overflow:hidden;margin:0}.seg button{flex:1;margin:0;border:0;border-radius:0;background:transparent;color:var(--accent);padding:12px 6px;font-size:16px}.seg button+button{border-left:1px solid var(--accent)}.seg button.on{background:var(--accent);color:#fff}#mode .hint{margin:8px 0 0}#mode ul{margin:6px 0 0}
 .actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:14px}.actions button{margin:0}.actions>.danger:not(.small){margin-left:auto}
 .actions.sub{margin-top:10px;gap:6px}.actions.sub .hint{margin-right:4px}.actions.sub .danger{min-width:34px}.actions.top{margin:-4px 0 8px}.actions.top .danger{margin-left:auto}#bridge-msg .flash{margin:12px 0 0}#bridge-msg .actions{margin-top:8px}
 form.inline{margin-top:18px;padding-top:4px;border-top:1px solid var(--line)}
