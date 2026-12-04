@@ -51,7 +51,7 @@ zugeklappt bzw. verdeckt („zeigen“ im Feld deckt es auf).
 | Passwort-Hash | `password.php` | aus deinem Passwort |
 | Einrichtungscode | `setup-code.php`, nur bis zur Einrichtung | App |
 | Nuki-API-Token | nirgends gespeichert | dir, in Nuki Web |
-| Bridge-Token | nirgends gespeichert, nie in die App eingeben | dir, in der Nuki-App |
+| API-Token der Bridge | nirgends gespeichert, nie in die App eingeben | Nuki-App (bei der HTTP-API) |
 
 In `config.php` steht alles Geheime im Block `"secrets"`. `"settings"`, `"nuki"` und `"bridge"` sind unkritisch.
 
@@ -152,23 +152,33 @@ Push.
 ## Weg B: Nuki Bridge
 
 Für den Fall, dass über den Nuki-Webhook nichts ankommt. Die Nuki Bridge (das Gerät in der Steckdose) meldet
-jede Zustandsänderung ihrer Geräte per HTTP-Callback an eine Adresse. Beim Opener steht im Callback
-`ringactionState: true`, wenn geklingelt wurde.
+jede Zustandsänderung ihrer Geräte an eine Adresse, die man ihr einmal nennt (ein „Callback“). Beim Opener steht
+darin `ringactionState: true`, wenn geklingelt wurde.
 
-1. **Weiterleitung prüfen:** In der Oberfläche unter *Weg B* auf „Bridge-Adresse testen“. Meldet der Test eine
+1. **Adresse testen:** In der Oberfläche unter *Weg B* auf „Bridge-Adresse testen“. Meldet der Test eine
    Weiterleitung auf https, schalte sie in der Verwaltung deines Webspace für diese Domain ab. Die Bridge kann nur
    http, und einer Weiterleitung folgt sie nicht. Die Oberfläche bleibt trotzdem nur über https erreichbar.
-2. **HTTP-API einschalten:** In der Nuki-App die Bridge öffnen und „HTTP-API“ aktivieren. Danach zeigt die App
-   IP-Adresse, Port (meist 8080) und Token.
-3. **IP-Adresse** unter *Weg B* eintragen, damit die Links stimmen.
-4. **Callback anlegen:** Im Heim-WLAN den Link „Anlegen“ (unter „Bridge-Adresse und Links“) im Browser öffnen
-   und in der Adresszeile `DEIN-BRIDGE-TOKEN` durch den Token ersetzen. Die Bridge antwortet `{"success": true}`.
-   „Anzeigen“ listet die Callbacks, „Entfernen“ löscht einen (id aus der Liste). Pro Bridge gehen höchstens 3.
-5. **Klingeln.** Im Protokoll steht „Bridge · gesendet“.
+2. **HTTP-API einschalten:** In der Nuki-App *Geräte verwalten* → unter *Zubehör* „Bridge“ → *Bridge verwalten*.
+   Es erscheint eine Kette aus Server, Bridge und deinen Geräten. Dort auf **Bridge** tippen (das mittlere Symbol)
+   und „HTTP-API“ einschalten. IP-Adresse und Port so lassen, wie sie sind.
+3. **IP-Adresse und Port** aus der Nuki-App unter *Weg B* eintragen (Port meist 8080) und speichern.
+4. **API-Token:** steht in der Nuki-App darunter und ist das Passwort der Bridge. Du brauchst ihn nur einmal, in
+   Schritt 5. Ändern musst du ihn nicht, in die App gehört er nicht.
+5. **Der Bridge die App als Empfänger nennen** (einmalig, am Router ist nichts zu tun):
+   1. iPhone oder Mac ins Heim-WLAN bringen, also ins selbe Netz wie die Bridge.
+   2. Unter *Weg B* den „Link für Schritt 5“ aufklappen und kopieren (iPhone: lange antippen → „Link kopieren“).
+   3. Im Browser einen neuen Tab öffnen und den Link in die Adresszeile einfügen. Er endet mit `token=`. Direkt
+      dahinter, ohne Leerzeichen, den API-Token schreiben und öffnen.
+   4. `{"success": true}` heißt: fertig. *HTTP 401 Unauthorized* heißt: Token fehlt oder ist falsch, die Bridge ist
+      aber erreichbar. Lädt die Seite gar nicht, stimmen IP oder Port nicht, oder das Gerät ist nicht im Heim-WLAN.
+6. **Klingeln.** Der Push kommt, im Protokoll steht „Bridge · gesendet“.
+
+Unter „Bridge-Adresse, Callbacks prüfen und entfernen“ gibt es Links, die die Callbacks auflisten bzw. einen
+entfernen. Sie funktionieren genauso: kopieren, Token anhängen, öffnen. Pro Bridge gehen höchstens 3 Callbacks.
 
 Wichtig:
 
-- Der **Bridge-Token steuert alle Geräte an der Bridge**, auch ein Smart Lock an der Wohnungstür. Die App bekommt
+- Der **API-Token der Bridge steuert alle Geräte an der Bridge**, auch ein Smart Lock an der Wohnungstür. Die App bekommt
   ihn nie zu sehen. Er landet nur im Browserverlauf des Geräts, mit dem du den Link öffnest. Die HTTP-API muss für
   die Callbacks eingeschaltet bleiben, und wer in deinem Heimnetz den Token kennt, kann die Geräte steuern.
   Behandle den Token deshalb wie ein Passwort, und Gäste gehören ins Gäste-WLAN.

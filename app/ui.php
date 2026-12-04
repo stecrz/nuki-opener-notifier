@@ -206,11 +206,12 @@ function ui_action(string $a): void
             return;
 
         case 'save_bridge':
-            $ip = trim(post('bridge_ip'));
-            if ($ip !== '' && preg_match('/^[A-Za-z0-9.\-]{1,100}(:\d{2,5})?$/', $ip) !== 1) {
-                flash('bad', 'Bridge-Adresse ungültig – z. B. 192.168.178.40 oder 192.168.178.40:8080.');
+            [$ip, $port] = bridge_host(['ip' => trim(post('bridge_ip')), 'port' => trim(post('bridge_port'))]);
+            if ($ip !== '' && preg_match('/^[A-Za-z0-9.\-]{1,100}$/', $ip) !== 1) {
+                flash('bad', 'IP-Adresse ungültig – z. B. 192.168.178.40.');
             } else {
                 $cfg['bridge']['ip'] = $ip;
+                $cfg['bridge']['port'] = $port; // leer oder ungültig → 8080
                 $cfg['bridge']['push_on_open'] = isset($_POST['push_on_open']);
                 config_save($cfg) ? flash('ok', 'Gespeichert.') : flash('bad', 'Speichern fehlgeschlagen.');
             }
@@ -683,9 +684,8 @@ function render_bridge(array $cfg, ?array $last, int $other): string
 {
     $b = $cfg['bridge'];
     $url = bridge_url((string)$cfg['secrets']['bridge_key']);
-    $ip = (string)$b['ip'];
-    $host = $ip === '' ? 'BRIDGE-IP:8080' : (str_contains($ip, ':') ? $ip : $ip . ':8080');
-    $tok = 'DEIN-BRIDGE-TOKEN';
+    [$ip, $port] = bridge_host($b);
+    $host = ($ip !== '' ? $ip : 'BRIDGE-IP') . ':' . $port;
     $link = fn(string $u) => '<pre><a href="' . h($u) . '" target="_blank" rel="noopener noreferrer">' . h($u) . '</a></pre>';
     $state = $last
         ? '<p class="ok">✓ Die Bridge meldet sich – zuletzt ' . h(fmt_time((string)$last['ts'])) . ' („' . h($last['result'] ?? '') . '“).</p>'
@@ -699,42 +699,70 @@ function render_bridge(array $cfg, ?array $last, int $other): string
   <p>Die Nuki Bridge meldet das Klingeln direkt aus deinem Heimnetz an diese App. Nuki Web ist dabei nicht beteiligt, einen Token braucht die App nicht.
   Das ist der Weg, wenn über den Nuki-Webhook nichts ankommt. Beide Wege können gleichzeitig laufen, das Entprellen verhindert doppelte Pushes.</p>
   ' . $state . '
-  <ol>
-    <li><b>Adresse testen</b> (Knopf unten). Meldet der Test eine Weiterleitung auf https, schalte sie in der Verwaltung deines Webspace für diese Domain ab. Die Bridge kann nur http.</li>
-    <li><b>HTTP-API der Bridge einschalten:</b> In der Nuki-App die Bridge öffnen und „HTTP-API“ aktivieren. Danach zeigt die App IP-Adresse, Port und Token.</li>
-    <li><b>IP-Adresse unten eintragen</b>, damit die Links stimmen.</li>
-    <li><b>Callback anlegen:</b> Im Heim-WLAN den Link „Anlegen“ öffnen (unter „Bridge-Adresse und Links“). In der Adresszeile <code>' . $tok . '</code> durch den Token ersetzen.
-    Die Bridge antwortet mit <code>{"success": true}</code>.</li>
-    <li><b>Klingeln.</b> Im Protokoll steht danach „Bridge · gesendet“.</li>
+  <h3>Einrichten (einmalig)</h3>
+  <ol class="steps">
+    <li><b>Adresse testen:</b> unten auf „Bridge-Adresse testen“. Meldet der Test eine Weiterleitung auf https, schalte sie in der Verwaltung
+    deines Webspace für diese Domain ab. Die Bridge kann nur http.</li>
+    <li><b>HTTP-API einschalten</b>, in der Nuki-App: <i>Geräte verwalten</i> → unter <i>Zubehör</i> „Bridge“ → <i>Bridge verwalten</i>.
+    Es erscheint eine Kette aus Server, Bridge und deinen Geräten. Dort auf <b>Bridge</b> tippen (das mittlere Symbol) und „HTTP-API“ einschalten.
+    IP-Adresse und Port so lassen, wie sie sind.</li>
+    <li><b>IP-Adresse und Port</b> aus der Nuki-App unten eintragen und speichern. Damit stimmt der Link in Schritt 5.</li>
+    <li><b>API-Token</b> (steht in der Nuki-App darunter): das Passwort der Bridge. Du brauchst ihn nur einmal, in Schritt 5, danach nie wieder.
+    Ändern musst du ihn nicht. In diese App gehört er nicht.</li>
+    <li><b>Der Bridge diese App als Empfänger nennen.</b> Die Bridge muss wissen, wohin sie beim Klingeln eine Nachricht schicken soll (ein „Callback“).
+    Das teilst du ihr mit einem einmaligen Aufruf im Browser mit. Am Router (z. B. Fritzbox) ist nichts zu tun.
+      <ol type="a">
+        <li>iPhone oder Mac ins Heim-WLAN bringen, also ins selbe Netz wie die Bridge.</li>
+        <li>Den Link unten kopieren: am iPhone lange antippen → „Link kopieren“, am Mac Rechtsklick → „Link kopieren“.</li>
+        <li>Im Browser einen neuen Tab öffnen und den Link in die Adresszeile einfügen. Er endet mit <code>token=</code>.
+        Direkt dahinter, ohne Leerzeichen, den API-Token schreiben und die Seite öffnen.</li>
+        <li>Antwortet die Bridge mit <code>{"success":&nbsp;true}</code>, bist du fertig.
+        <i>HTTP 401 Unauthorized</i> heißt: Token fehlt oder ist falsch. Die Bridge ist aber erreichbar.
+        Lädt die Seite gar nicht, stimmen IP oder Port nicht, oder das Gerät ist nicht im Heim-WLAN.</li>
+      </ol>
+      <details class="secret"><summary>Link für Schritt 5 <span class="tag">GEHEIM</span></summary>' . $link('http://' . $host . '/callback/add?url=' . rawurlencode($url) . '&token=') . '</details>
+    </li>
+    <li><b>Klingeln.</b> Der Push kommt, im Protokoll steht „Bridge · gesendet“.</li>
   </ol>
-  <div class="flash note"><b>Der Bridge-Token steuert alle Geräte an der Bridge, auch deine Wohnungstür.</b> Nie hier eintragen.
-  Er gehört nur in die Adresszeile im eigenen Heim-WLAN und landet so im Browserverlauf dieses Geräts.
-  Die App bekommt ihn nie: Sie empfängt nur, was die Bridge schickt, und kann nichts steuern.
-  Die HTTP-API muss dafür eingeschaltet bleiben, und wer in deinem Heimnetz den Token kennt, kann die Geräte steuern.
+  <div class="flash note"><b>Der API-Token der Bridge steuert alle Geräte an der Bridge, auch ein Schloss an der Wohnungstür.</b>
+  Die App bekommt ihn nie: Sie empfängt nur, was die Bridge schickt, und kann nichts steuern. Der Token steht danach nur im Browserverlauf
+  des Geräts aus Schritt 5. Die HTTP-API muss eingeschaltet bleiben, und wer in deinem Heimnetz den Token kennt, kann die Geräte steuern.
   Deshalb den Token wie ein Passwort behandeln und Gäste ins Gäste-WLAN lassen.</div>
   <form method="post" action="#bridge">' . csrf_field() . '
     <div class="row">
-      <div><label>IP-Adresse der Bridge <span class="hint">steht in der Nuki-App bei der HTTP-API; ohne Angabe wird Port 8080 ergänzt</span></label>
-        <input type="text" name="bridge_ip" maxlength="106" placeholder="192.168.178.40" autocomplete="off" spellcheck="false" value="' . h($ip) . '"></div>
-      <div><label class="check spaced"><input type="checkbox" name="push_on_open"' . (!empty($b['push_on_open']) ? ' checked' : '') . '> im Dauermodus auch „Opener öffnet“ melden</label></div>
+      <div><label>IP-Adresse der Bridge <span class="hint">nur für den Link; ändert sie sich später, läuft der Empfang trotzdem weiter</span></label>
+        <input type="text" name="bridge_ip" maxlength="100" placeholder="192.168.178.40" autocomplete="off" spellcheck="false" value="' . h($ip) . '"></div>
+      <div><label>Port <span class="hint">meist 8080</span></label>
+        <input type="number" name="bridge_port" min="1" max="65535" value="' . $port . '"></div>
     </div>
+    <label class="check"><input type="checkbox" name="push_on_open"' . (!empty($b['push_on_open']) ? ' checked' : '') . '> im Dauermodus auch „Opener öffnet“ melden</label>
     <p class="hint">Im Dauermodus öffnet der Opener beim Klingeln sofort. Meldet die Bridge das Klingeln nicht als Klingeln, kommt so wenigstens das Öffnen an.
     Nachteil: Öffnest du im Dauermodus selbst per App, gibt es auch einen Push.</p>
     <button name="a" value="save_bridge">Speichern</button>
     <button name="a" value="bridge_test" class="secondary">Bridge-Adresse testen</button>
   </form>
   <p class="hint">Der Test schickt eine Meldung, wie die Bridge sie schickt, über http an die Adresse (ohne Push). So zeigt sich, ob der Webspace auf https umleitet. Die Bridge selbst ist dabei nicht beteiligt.</p>
-  <details class="secret"><summary>Bridge-Adresse und Links <span class="tag">GEHEIM</span></summary>
-    <label>Adresse für den Callback <span class="hint">http, nicht https</span></label>
+  <details class="secret"><summary>Bridge-Adresse, Callbacks prüfen und entfernen <span class="tag">GEHEIM</span></summary>
+    <label>Adresse, an die die Bridge meldet <span class="hint">http, nicht https; steckt im Link für Schritt 5</span></label>
     <input type="text" readonly value="' . h($url) . '">
-    <label>Anlegen</label>' . $link('http://' . $host . '/callback/add?url=' . rawurlencode($url) . '&token=' . $tok) . '
-    <label>Anzeigen <span class="hint">listet die angelegten Callbacks mit ihrer id</span></label>' . $link('http://' . $host . '/callback/list?token=' . $tok) . '
-    <label>Entfernen <span class="hint">id aus „Anzeigen“</span></label>' . $link('http://' . $host . '/callback/remove?id=0&token=' . $tok) . '
+    <label>Callbacks anzeigen <span class="hint">wie in Schritt 5: kopieren, Token anhängen, öffnen; listet die Callbacks mit ihrer id</span></label>' . $link('http://' . $host . '/callback/list?token=') . '
+    <label>Callback entfernen <span class="hint">id aus „anzeigen“ statt 0 einsetzen</span></label>' . $link('http://' . $host . '/callback/remove?id=0&token=') . '
     <p class="hint">Wer die Adresse kennt, kann falsche Pushes auslösen, aber keine Tür öffnen. Sie geht unverschlüsselt (http) übers Internet, anders kann die Bridge nicht.
     Pro Bridge gehen höchstens 3 Callbacks.</p>
     <form method="post" action="#bridge">' . csrf_field() . '<button name="a" value="bridge_rotate" class="danger small">Neue Bridge-Adresse erzeugen</button></form>
   </details>
 </section>';
+}
+
+/** IP und Port der Bridge aus den Einstellungen (auch das alte Format „ip:port“ aus 2.4.0). @return array{0:string,1:int} */
+function bridge_host(array $b): array
+{
+    $ip = (string)($b['ip'] ?? '');
+    $port = (int)($b['port'] ?? 0);
+    if (preg_match('/^(.+):(\d{1,5})$/', $ip, $m)) {
+        [$ip, $port] = [$m[1], (int)$m[2]];
+    }
+    return [$ip, $port >= 1 && $port <= 65535 ? $port : 8080];
 }
 
 /**
@@ -824,7 +852,7 @@ function render_stored_data(array $cfg): string
         . $row('Angelegt', '', $val($n['registered_at']))
         . $row('Ereignisse', 'worauf Nuki meldet', $val(implode(', ', (array)$n['events'])))
         . $row('Nuki-API-Token', 'wird nie gespeichert', '<span class="hint">– nicht gespeichert –</span>')
-        . $row('Bridge-IP', 'nur für die Links unter „Weg B“', $val($cfg['bridge']['ip']))
+        . $row('Bridge-IP und Port', 'nur für die Links unter „Weg B“', $val(bridge_host($cfg['bridge'])[0] !== '' ? implode(':', bridge_host($cfg['bridge'])) : ''))
         . $row('Öffnen im Dauermodus melden', 'Bridge', $val(!empty($cfg['bridge']['push_on_open']) ? 'ja' : 'nein'))
         . $row('Bridge-Token', 'wird nie gespeichert und nie hier eingegeben', '<span class="hint">– nicht gespeichert –</span>')
         . '</table></details>
@@ -1068,6 +1096,7 @@ summary h2{display:inline}#data details{margin:10px 0}#data details summary{padd
 .sf .eye .hide,.sf input.reveal:checked~.eye .show{display:none}.sf input.reveal:checked~.eye .hide{display:inline}
 .sf input.reveal:checked~input.masked{-webkit-text-security:none}.sf input.reveal:focus-visible~.eye{outline:2px solid var(--accent)}
 @supports not (-webkit-text-security:disc){.sf .eye{display:none}.sf input.masked{padding-right:10px}}
+ol.steps>li{margin:10px 0}ol.steps li>code{word-break:normal;white-space:nowrap}ol.steps ol{margin:6px 0}ol.steps details{margin-top:8px}
 .default-submit{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}
 .doc h3{font-size:16px;margin:22px 0 6px}.doc h4{font-size:15px}.doc table{margin:8px 0}.doc a{color:var(--accent)}
 CSS;
