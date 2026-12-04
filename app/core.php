@@ -6,7 +6,7 @@
 declare(strict_types=1);
 defined('NN_APP') || exit;
 
-const NN_VERSION = '2.4.3';
+const NN_VERSION = '2.5.0';
 const NN_GUARD = "<?php exit; ?>\n"; // erste Zeile jeder Datendatei: im Browser kommt nichts heraus
 
 // ------------------------------------------------------------------ Datenordner

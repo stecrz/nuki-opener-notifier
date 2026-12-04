@@ -1,7 +1,7 @@
 <?php
 /**
  * Weboberfläche: Einrichtung, Login, Status, Einstellungen, Nuki-Verbindung, Protokoll.
- * Reines HTML ohne JavaScript; strenge Content-Security-Policy.
+ * HTML mit wenig JavaScript (nur Weg B: Fenster zur Bridge, Live-Bestätigung); strenge Content-Security-Policy.
  */
 declare(strict_types=1);
 defined('NN_APP') || exit;
@@ -12,7 +12,7 @@ function ui_handle(): void
     // Formulare dürfen nur hierher und an die Bridge im Heimnetz gehen (Weg B: Token geht direkt an die Bridge).
     [$bip, $bport] = bridge_host(config()['bridge']);
     $formAction = "'self'" . (preg_match('/^[A-Za-z0-9.\-]{1,100}$/', $bip) === 1 ? ' http://' . $bip . ':' . $bport : '');
-    header("Content-Security-Policy: default-src 'none'; style-src 'nonce-{$GLOBALS['nn_nonce']}'; img-src data:; form-action $formAction; frame-ancestors 'none'; base-uri 'none'");
+    header("Content-Security-Policy: default-src 'none'; style-src 'nonce-{$GLOBALS['nn_nonce']}'; script-src 'nonce-{$GLOBALS['nn_nonce']}'; connect-src 'self'; img-src data:; form-action $formAction; frame-ancestors 'none'; base-uri 'none'");
     header('X-Content-Type-Options: nosniff');
     header('X-Frame-Options: DENY');
     header('Referrer-Policy: same-origin'); // bei "no-referrer" senden Browser "Origin: null"
@@ -40,6 +40,10 @@ function ui_handle(): void
     }
     if (!session_valid()) {
         ui_login($post);
+        return;
+    }
+    if (!$post && ($_GET['poll'] ?? '') === 'bridge') { // Live-Bestätigung nach „Eintragen“
+        respond(200, (string)json_encode(['seen' => (int)((store_read('state') ?? [])['bridge_seen'] ?? 0)]), 'application/json');
         return;
     }
     if ($post) {
@@ -208,34 +212,54 @@ function ui_action(string $a): void
             redirect('status');
             return;
 
-        case 'save_bridge':
+        case 'save_bridge': // IP + Port speichern, dann gleich prüfen, ob die Bridge diese App per http erreicht
             [$ip, $port] = bridge_host(['ip' => trim(post('bridge_ip')), 'port' => trim(post('bridge_port'))]);
-            if ($ip !== '' && preg_match('/^[A-Za-z0-9.\-]{1,100}$/', $ip) !== 1) {
-                flash('bad', 'IP-Adresse ungültig – z. B. 192.168.178.40.');
+            if (preg_match('/^[A-Za-z0-9.\-]{1,100}$/', $ip) !== 1) {
+                flash('bad', 'IP-Adresse fehlt oder ist ungültig, z. B. 192.168.178.40.');
             } else {
                 $cfg['bridge']['ip'] = $ip;
                 $cfg['bridge']['port'] = $port; // leer oder ungültig → 8080
-                $cfg['bridge']['push_on_open'] = isset($_POST['push_on_open']);
-                $changed = !empty($cfg['bridge']['path_style']) !== isset($_POST['path_style']);
-                $cfg['bridge']['path_style'] = isset($_POST['path_style']);
-                if ($changed) {
-                    flash('warn', 'Die Adresse dieser App hat sich geändert: „Bridge-Adresse testen“, dann neu bei der Bridge eintragen und den alten Eintrag entfernen.');
-                }
-                config_save($cfg) ? flash('ok', 'Gespeichert.') : flash('bad', 'Speichern fehlgeschlagen.');
+                config_save($cfg) ? bridge_check() : flash('bad', 'Speichern fehlgeschlagen.');
+            }
+            redirect('bridge');
+            return;
+
+        case 'save_bridge_opts':
+            $changed = !empty($cfg['bridge']['path_style']) !== isset($_POST['path_style']);
+            $cfg['bridge']['push_on_open'] = isset($_POST['push_on_open']);
+            $cfg['bridge']['path_style'] = isset($_POST['path_style']);
+            if (!config_save($cfg)) {
+                flash('bad', 'Speichern fehlgeschlagen.');
+            } elseif ($changed) {
+                bridge_check();
+                flash('warn', 'Adresse geändert: App neu bei der Bridge eintragen und den alten Eintrag entfernen.');
+            } else {
+                flash('ok', 'Gespeichert.');
             }
             redirect('bridge');
             return;
 
         case 'bridge_test':
-            ui_bridge_test($cfg);
+            bridge_check();
             redirect('bridge');
             return;
 
         case 'bridge_rotate':
             $cfg['secrets']['bridge_key'] = random_hex(20);
-            config_save($cfg) ? flash('warn', 'Neue Bridge-Adresse erzeugt. Die alte gilt nicht mehr: App neu bei der Bridge eintragen und den alten Eintrag entfernen.')
-                : flash('bad', 'Speichern fehlgeschlagen.');
+            if (config_save($cfg)) {
+                bridge_check();
+                store_update('state', function (array &$st) {
+                    unset($st['bridge_seen']);
+                });
+                flash('warn', 'Neue Adresse erzeugt: App neu bei der Bridge eintragen und den alten Eintrag entfernen.');
+            } else {
+                flash('bad', 'Speichern fehlgeschlagen.');
+            }
             redirect('bridge');
+            return;
+
+        case 'refresh_log':
+            redirect('log');
             return;
 
         case 'clear_log':
@@ -369,38 +393,22 @@ function ui_self_test(array $cfg): void
 }
 
 /**
- * Schickt eine Test-Meldung, wie die Bridge sie schickt, an die http-Adresse (ohne Push).
- * Erkennt eine Weiterleitung auf https, der die Bridge nicht folgen würde.
+ * Prüft, ob die Bridge diese App erreichen würde: Test-Meldung über http an die eigene Bridge-Adresse
+ * (ohne Push), Weiterleitungen werden nicht verfolgt. Ergebnis landet in state.php → „bridge_http“.
  */
-function ui_bridge_test(array $cfg): void
+function bridge_check(): void
 {
+    $url = bridge_url((string)config()['secrets']['bridge_key']);
     $start = microtime(true);
     $ts = DateTimeImmutable::createFromFormat('U.u', sprintf('%.6F', $start))->format('Y-m-d\TH:i:s.v\Z');
     $body = (string)json_encode(['_test' => true, 'deviceType' => 2, 'nukiId' => 0, 'mode' => 3, 'state' => 1,
-        'stateName' => 'online', 'batteryCritical' => false, 'ringactionTimestamp' => $ts, 'ringactionState' => true]);
-    $r = http_request('POST', bridge_url((string)$cfg['secrets']['bridge_key']), ['Content-Type: application/json'], $body, 10);
-    if (in_array($r['code'], [301, 302, 303, 307, 308], true)) {
-        flash('bad', 'Der Server leitet http auf https um (HTTP ' . $r['code'] . '). Dem folgt die Bridge nicht. In der Verwaltung deines '
-            . 'Webspace für diese Domain die automatische Weiterleitung von HTTP auf HTTPS abschalten und erneut testen. '
-            . 'Die Weboberfläche bleibt trotzdem nur über https erreichbar, darum kümmert sich die App selbst.');
-        return;
-    }
-    if ($r['code'] !== 200) {
-        flash('bad', 'Bridge-Test fehlgeschlagen: ' . ($r['code'] ? 'HTTP ' . $r['code'] : $r['error'])
-            . '. (Manche Server können sich nicht selbst erreichen – dann einfach klingeln.)');
-        return;
-    }
-    for ($i = 0; $i < 20; $i++) {
-        foreach (read_events(5) as $e) {
-            if (!empty($e['test']) && ($e['source'] ?? '') === 'Bridge' && ($e['event_time'] ?? '') === iso($start)) {
-                flash($e['result'] === 'Test empfangen' ? 'ok' : 'bad', 'Bridge-Adresse über http erreichbar, keine Weiterleitung: Antwort nach '
-                    . $r['ms'] . ' ms, Meldung verarbeitet („' . $e['result'] . '“).');
-                return;
-            }
-        }
-        usleep(250000);
-    }
-    flash('ok', 'Bridge-Adresse antwortet über http (HTTP 200 nach ' . $r['ms'] . ' ms), Protokolleintrag folgt.');
+        'stateName' => 'online', 'ringactionTimestamp' => $ts, 'ringactionState' => true]);
+    $r = http_request('POST', $url, ['Content-Type: application/json'], $body, 10);
+    $result = ['url' => $url, 'at' => date('c'), 'code' => $r['code'], 'error' => substr($r['error'], 0, 200),
+        'redirect' => $r['code'] >= 300 && $r['code'] < 400, 'ok' => $r['code'] === 200];
+    store_update('state', function (array &$st) use ($result) {
+        $st['bridge_http'] = $result;
+    });
 }
 
 // ------------------------------------------------------------------ Hauptseite
@@ -481,7 +489,7 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
     <p class="hint">An diese Adresse schickt Nuki bei jedem Klingeln eine Meldung, die App sendet daraufhin den Push.
     „Webhook anlegen“ übergibt sie automatisch an Nuki, eintragen musst du sie nirgends. Wer sie kennt, könnte
     falsche Pushes auslösen, aber keine Tür öffnen. Neu erzeugen: Häkchen „neue Webhook-Adresse“ beim Anlegen.</p>
-    <form method="post" class="buttons">' . csrf_field() . '<button name="a" value="self_test" class="secondary">Webhook-Adresse testen</button></form>
+    <form method="post" class="actions">' . csrf_field() . '<button name="a" value="self_test" class="secondary">Webhook-Adresse testen</button></form>
     <p class="hint">Schickt eine Test-Meldung, wie Nuki sie schickt, an diese Adresse und prüft, ob sie ankommt und
     verarbeitet wird. Es kommt kein Push (den testest du unter „Klingelton ausprobieren“). Nuki selbst ist nicht beteiligt;
     ob Nuki beim Klingeln sendet, zeigt „Nur prüfen“ unter Nuki.</p>
@@ -517,7 +525,7 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
       <div><label>Zeitzone</label><input type="text" name="timezone" value="' . h($f['timezone']) . '"></div>
     </div>
     <p class="hint">Signaturprüfung: Nuki Web kann jede Meldung mit einem gemeinsamen Geheimnis unterschreiben, so lässt sich eine Fälschung erkennen. <b>Automatisch</b> lehnt unsignierte Meldungen ab, sobald einmal eine echte, korrekt unterschriebene ankam. Bis dahin schützt die geheime Webhook-Adresse. Einfach auf „Automatisch“ lassen. Die Bridge kann nicht unterschreiben, dort schützt nur die geheime Adresse.</p>
-    <button name="a" value="save_settings">Speichern</button>
+    <div class="actions"><button name="a" value="save_settings">Speichern</button></div>
   </form>
 </section>
 
@@ -530,7 +538,7 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
       <div><label>User Key</label>' . secret_input('pushover_user', (string)$cfg['secrets']['pushover_user'], 'maxlength="30" placeholder="30 Zeichen"') . '</div>
       <div><label>API Token</label>' . secret_input('pushover_token', (string)$cfg['secrets']['pushover_token'], 'maxlength="30" placeholder="30 Zeichen"') . '</div>
     </div>
-    <button>Prüfen &amp; speichern</button>
+    <div class="actions"><button>Prüfen &amp; speichern</button></div>
   </form>
 </section>
 
@@ -552,25 +560,26 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
         <label class="check"><input type="checkbox" name="rotate"> neue Webhook-Adresse + neues Secret erzeugen</label>
       </div>
     </div>
-    <button name="a" value="nuki_register">Webhook anlegen / erneuern</button>
-    <button name="a" value="nuki_check" class="secondary">Nur prüfen</button>
-    <button name="a" value="nuki_unregister" class="danger">Webhook entfernen</button>
+    <div class="actions">
+      <button name="a" value="nuki_register">Webhook anlegen / erneuern</button>
+      <button name="a" value="nuki_check" class="secondary">Nur prüfen</button>
+      <button name="a" value="nuki_unregister" class="danger">Webhook entfernen</button>
+    </div>
     ' . ($notice !== null ? '<div class="flash ' . h($notice[0]) . '">' . h($notice[1]) . '</div>' : '')
       . ($check !== null ? render_check($check) : '') . '
   </form>
 </section>
 
-' . render_bridge($cfg, $bridgeLast, (int)($st['bridge_other'] ?? 0)) . '
+' . render_bridge($cfg) . '
 
 <section id="log">
   <h2>Protokoll <span class="hint">letzte 30 Meldungen, neueste oben</span></h2>
-  ' . render_events($log) . '
-  <form method="post" class="buttons">' . csrf_field() . '
-    <button name="a" value="clear_log" class="danger">Protokoll leeren</button>
+  <form method="post" action="#log" class="actions top">' . csrf_field() . '
+    <button name="a" value="refresh_log" class="secondary small">Aktualisieren</button>
+    <button name="a" value="clear_log" class="danger small">Leeren</button>
   </form>
-  <p class="hint">„bis Server“ = Zeit vom Klingeln bis zum Eingang hier; bis aufs iPhone kommen meist unter 1 s dazu.
-  „Bridge“ = Meldung der Nuki Bridge, sonst von Nuki Web. „Test empfangen“ = einer der Adress-Tests (kein Push).
-  „ignoriert“ = die Bridge meldet eine Zustandsänderung des Openers, die kein Klingeln ist.</p>
+  ' . render_events($log) . '
+  <p class="hint">„bis Server“ = Klingeln bis Eingang hier (aufs iPhone meist &lt; 1 s mehr) · „ignoriert“ = Zustandsänderung, kein Klingeln.</p>
 </section>
 
 ' . render_stored_data($cfg) . '
@@ -586,9 +595,9 @@ function ui_dashboard(?array $check = null, string $token = '', ?array $notice =
       <div><label>Neues Passwort</label><input type="password" name="new" minlength="' . PASSWORD_MIN . '" autocomplete="new-password" required></div>
       <div><label>Wiederholen</label><input type="password" name="new2" minlength="' . PASSWORD_MIN . '" autocomplete="new-password" required></div>
     </div>
-    <button>Passwort ändern</button>
+    <div class="actions"><button>Passwort ändern</button></div>
   </form>
-  <form method="post" class="buttons">' . csrf_field() . '
+  <form method="post" class="actions">' . csrf_field() . '
     <button name="a" value="logout" class="secondary">Abmelden</button>
     <button name="a" value="logout_all" class="secondary">Auf allen Geräten abmelden</button>
   </form>
@@ -688,122 +697,151 @@ function render_check(array $c): string
 // ------------------------------------------------------------------ Bausteine
 
 /**
- * Weg B: Klingeln über den Callback der Nuki Bridge.
- * Der API-Token der Bridge wird nie an diesen Server geschickt: Die Formulare zur Bridge senden direkt
- * aus dem Browser (im Heim-WLAN) an die Bridge; die Content-Security-Policy erlaubt nur dieses Ziel.
+ * Weg B als geführter Ablauf: Es erscheint nur, was gerade dran ist.
+ * Der API-Token der Bridge geht nie an diesen Server: Das Token-Formular öffnet die Anfrage direkt aus dem Browser
+ * (im Heim-WLAN) an die Bridge. Die Antwort der Bridge darf die Seite nicht lesen (https-Seite, http-Bridge, kein CORS),
+ * darum erscheint sie in einem kleinen Fenster; ob das Eintragen geklappt hat, sieht die App an der ersten Meldung.
  */
-function render_bridge(array $cfg, ?array $last, int $other): string
+function render_bridge(array $cfg): string
 {
     $b = $cfg['bridge'];
     $url = bridge_url((string)$cfg['secrets']['bridge_key']);
     [$ip, $port] = bridge_host($b);
     $base = $ip !== '' ? 'http://' . $ip . ':' . $port : '';
-    $state = $last
-        ? '<p class="ok">✓ Die Bridge meldet sich – zuletzt ' . h(fmt_time((string)$last['ts'])) . ' („' . h($last['result'] ?? '') . '“).</p>'
-        : '<p class="hint">Bisher keine Klingel-Meldung der Bridge.</p>';
-    if ($other > 0) {
-        $state .= '<p class="hint">Dazu ' . $other . ' Meldungen anderer Geräte an der Bridge (z. B. Smart Lock). Die App speichert sie nicht, sie zählt sie nur. Ankommen tut also schon etwas.</p>';
-    }
+    $st = store_read('state') ?? [];
+    $chk = (array)($st['bridge_http'] ?? []);
+    $chk = ($chk['url'] ?? '') === $url ? $chk : []; // Test gilt nur für die aktuelle Adresse
+    $redirect = !empty($chk['redirect']);
+    $ready = $base !== '' && $chk !== [] && !$redirect; // auch wenn sich der Server nicht selbst erreicht: weitermachen
+    $seen = (int)($st['bridge_seen'] ?? 0);
+    $rang = null;
+    $keyless = false;
+    $latest = true;
     foreach (read_events(200) as $e) {
-        if (($e['source'] ?? '') !== 'Bridge') {
+        if (($e['source'] ?? '') !== 'Bridge' || !empty($e['test'])) {
             continue;
         }
-        if (($e['result'] ?? '') === 'ohne Schlüssel' && empty($b['path_style'])) {
-            $state .= '<p class="flash bad">Die Bridge meldet sich, lässt aber den Teil der Adresse nach „?“ weg (zuletzt ' . h(fmt_time((string)$e['ts']))
-                . '). Abhilfe: unten „Adresse ohne ?“ ankreuzen, speichern, testen und die App neu bei der Bridge eintragen (alten Eintrag entfernen).</p>';
+        $r = (string)($e['result'] ?? '');
+        if ($latest && $r === 'ohne Schlüssel' && empty($b['path_style'])) {
+            $keyless = true; // nur die jüngste echte Bridge-Meldung zählt
         }
-        if (!in_array($e['result'] ?? '', ['Test empfangen'], true)) {
-            break; // nur die jüngste echte Bridge-Meldung zählt
+        $latest = false;
+        if ($seen === 0 && !in_array($r, ['falsche Adresse', 'Abruf ohne Meldung', 'ohne Schlüssel'], true)) {
+            $seen = (int)strtotime((string)$e['ts']); // Meldungen von vor 2.5.0
+        }
+        if (in_array($r, ['gesendet', 'entprellt', 'doppelt', 'pausiert', 'Pushover fehlt', 'Push-Fehler'], true)) {
+            $rang = $e;
+            break;
         }
     }
-    // Ein Formular direkt an die Bridge (GET, neuer Tab). Jeder Knopf wählt per formaction den Befehl und
-    // bringt nur seinen eigenen Parameter mit (url bzw. id) – so bekommt die Bridge genau, was sie erwartet.
-    if ($base === '') {
-        $register = '<p class="flash warn">Erst IP-Adresse und Port speichern (Schritt 3), dann erscheinen hier Token-Feld und Knöpfe.</p>';
+    $host = (string)parse_url(app_base_url(), PHP_URL_HOST);
+    $retest = '<form method="post" action="#bridge" class="actions">' . csrf_field() . '<button name="a" value="bridge_test" class="secondary small">Erneut prüfen</button></form>';
+
+    $howto = 'Nuki-App → <i>Geräte verwalten</i> → <i>Zubehör</i> „Bridge“ → <i>Bridge verwalten</i> → auf <b>Bridge</b> tippen → <b>HTTP-API</b> einschalten.
+      Danach die Bridge-Einstellungen verlassen, sonst antwortet die Bridge nicht.';
+
+    $ipForm = '<form method="post" action="#bridge">' . csrf_field() . '
+      <div class="row">
+        <div><label>IP-Adresse der Bridge <span class="hint">steht unter HTTP-API</span></label><input type="text" name="bridge_ip" maxlength="100" placeholder="192.168.178.40" autocomplete="off" spellcheck="false" value="' . h($ip) . '"></div>
+        <div><label>Port</label><input type="number" name="bridge_port" min="1" max="65535" value="' . $port . '"></div>
+      </div>
+      <div class="actions"><button name="a" value="save_bridge">Speichern und prüfen</button></div></form>';
+
+    if ($chk === []) {
+        $checkHtml = '';
+    } elseif ($redirect) {
+        $checkHtml = '<div class="flash bad"><b>Dein Webspace leitet http auf https um.</b> Dem folgt die Bridge nicht. So schaltest du das ab:<ol>
+          <li>In der Verwaltung deines Webspace die Domain <b>' . h($host) . '</b> öffnen, Bereich SSL/TLS bzw. Hosting-Einstellungen.</li>
+          <li>„HTTP auf HTTPS umleiten“ ausschalten (auch „HTTPS erzwingen“ oder „permanente 301-Weiterleitung“). Das Zertifikat bleibt an.</li>
+          <li>Eine eigene Weiterleitung in einer <code>.htaccess</code> im Web-Ordner entfernen.</li></ol>
+          Die Weboberfläche bleibt trotzdem nur über https erreichbar.' . $retest . '</div>';
+    } elseif (!empty($chk['ok'])) {
+        $checkHtml = '<p class="ok">✓ Diese App ist für die Bridge über http erreichbar.</p>';
+    } elseif ((int)($chk['code'] ?? 0) === 0) {
+        $checkHtml = '<p class="hint">Nicht prüfbar, der Server erreicht sich nicht selbst. Einfach weitermachen.</p>';
     } else {
+        $checkHtml = '<div class="flash bad">Test über http: HTTP ' . (int)$chk['code'] . ' – so käme die Bridge nicht durch. Hosting-Einstellungen der Domain prüfen.' . $retest . '</div>';
+    }
+
+    // Token-Formular direkt an die Bridge. Jeder Knopf bringt per formaction nur seine eigenen Parameter mit (geht auch ohne JavaScript).
+    $panel = '';
+    if ($base !== '') {
         $remove = '';
         foreach ([0, 1, 2] as $id) {
-            $remove .= '<button name="id" value="' . $id . '" formaction="' . h($base . '/callback/remove') . '" class="danger small">Nr. ' . $id . '</button> ';
+            $remove .= '<button name="id" value="' . $id . '" formaction="' . h($base . '/callback/remove') . '" data-kind="remove" class="danger small">' . $id . '</button>';
         }
-        $register = '<p class="flash note"><b>Nur im Netz der Bridge:</b> Token-Feld und Knöpfe funktionieren nur mit einem Gerät im selben WLAN wie die Bridge,
-  also zu Hause. Unterwegs, über Mobilfunk oder VPN lädt die Antwort der Bridge nicht.</p>
-  <form method="get" action="' . h($base . '/callback/list') . '" target="_blank" rel="noopener noreferrer" autocomplete="off">
-    <button formaction="' . h($base . '/callback/list') . '" class="default-submit" tabindex="-1" aria-hidden="true">Anzeigen</button>
-    <label>API-Token der Bridge <span class="hint">einmal eingeben; bleibt nur in diesem Feld, bis du die Seite neu lädst</span></label>
-    ' . secret_input('token', '', 'required placeholder="aus der Nuki-App"') . '
-    <div class="actions">
-      <button name="url" value="' . h($url) . '" formaction="' . h($base . '/callback/add') . '">App bei der Bridge eintragen</button>
-      <p class="hint">Die Bridge merkt sich die Adresse dieser App und meldet ihr ab jetzt jede Änderung, also auch das Klingeln.
-      Antwort <code>{"success":&nbsp;true}</code> = erledigt. Nur einmal nötig.</p>
-      <button formaction="' . h($base . '/callback/list') . '" class="secondary">Eingetragene Empfänger anzeigen</button>
-      <p class="hint">Zeigt die bis zu 3 Adressen, an die die Bridge meldet, jede mit einer Nummer (id). Die Adresse dieser App enthält
-      <code>index.php?bridge=</code> bzw. <code>index.php/bridge/</code>.</p>
-      <div class="combo"><span>Eintrag entfernen:</span> ' . $remove . '</div>
-      <p class="hint">Die Bridge meldet dann nicht mehr an diese Adresse. Die Nummer zeigt „Eingetragene Empfänger anzeigen“.
-      Nötig z. B. nach „Neue Adresse erzeugen“ oder wenn eine Adresse doppelt eingetragen ist.</p>
-    </div>
-  </form>
-  <p class="hint">Der Token geht direkt aus deinem Browser an die Bridge, nicht an diesen Server, und wird nirgends gespeichert.
-  Die Antwort der Bridge öffnet sich in einem neuen Tab, diese Seite und der Token im Feld bleiben stehen.
-  Warnt der Browser vor einer unsicheren Verbindung: Die Anfrage bleibt in deinem Heimnetz, die Bridge kann nur http.</p>';
+        $panel = '
+    <form id="bridge-form" method="get" action="' . h($base . '/callback/list') . '" target="nn_bridge" rel="noopener noreferrer" autocomplete="off"
+      data-poll="' . h(app_base_url() . '?poll=bridge') . '" data-seen="' . $seen . '" data-list="' . h($base . '/callback/list') . '">
+      <button formaction="' . h($base . '/callback/list') . '" data-kind="list" class="default-submit" tabindex="-1" aria-hidden="true">Liste</button>
+      <p class="flash note"><b>Nur im WLAN der Bridge</b> – zu Hause, nicht über Mobilfunk.</p>
+      <label>API-Token der Bridge <span class="hint">geht nur an die Bridge, wird nicht gespeichert</span></label>
+      ' . secret_input('token', '', 'required placeholder="aus der Nuki-App"') . '
+      <div class="actions">
+        <button name="url" value="' . h($url) . '" formaction="' . h($base . '/callback/add') . '" data-kind="add">Eintragen</button>
+        <button formaction="' . h($base . '/callback/list') . '" data-kind="list" class="secondary">Liste anzeigen</button>
+      </div>
+      <div class="actions sub"><span class="hint">Eintrag entfernen, Nr.:</span>' . $remove . '</div>
+      <div id="bridge-msg" aria-live="polite">
+        <div class="flash note" data-msg="add" hidden><b>Warte auf die Bridge …</b> Zum Bestätigen in der Nuki-App den Dauermodus kurz aus- und wieder einschalten.</div>
+        <div class="flash ok" data-msg="ok" hidden>✓ Eingetragen – die Bridge meldet sich.</div>
+        <div class="flash bad" data-msg="timeout" hidden><b>Keine Meldung von der Bridge.</b> Im kleinen Fenster nachsehen:<ul>
+          <li><i>HTTP 401</i> → Token falsch</li>
+          <li>lädt nicht → anderes WLAN, IP/Port falsch oder Nuki-App noch in den Bridge-Einstellungen</li>
+          <li>Liste ohne diese App → nicht eingetragen (höchstens 3 Einträge)</li></ul>
+          <div class="actions"><button type="button" data-act="wait" class="secondary small">Weiter warten</button></div></div>
+        <div class="flash" data-msg="list" hidden>Die Liste steht im kleinen Fenster. Diese App ist der Eintrag mit <code>' . h($host) . '</code>, die Nummer (<code>id</code>) brauchst du zum Entfernen.</div>
+        <div class="flash" data-msg="remove" hidden>Gesendet. Im kleinen Fenster erscheint gleich die aktuelle Liste.</div>
+        <div class="flash bad" data-msg="blocked" hidden>Fenster blockiert – Pop-ups für diese Seite erlauben.</div>
+      </div>
+      <p class="hint">Die Bridge antwortet in einem kleinen Fenster.</p>
+    </form>';
+    }
+
+    if ($keyless) {
+        $main = '<p class="flash bad">Die Bridge lässt den Teil der Adresse nach „?“ weg. Unter „Weitere Einstellungen“ „Adresse ohne ?“ ankreuzen,
+          dann die App neu eintragen und den alten Eintrag entfernen.</p>';
+    } else {
+        $main = '';
+    }
+    if ($rang !== null && !$keyless) {
+        $main .= '<p class="ok">✓ Läuft – letztes Klingeln über die Bridge: ' . h(fmt_time((string)$rang['ts'])) . '</p>
+  <details><summary>Bridge verwalten</summary>' . $ipForm . $checkHtml . ($ready ? '<h3>Einträge der Bridge</h3>' . $panel : '') . '</details>';
+    } else {
+        $step = fn(string $cls, string $title, string $body = '') => '<li class="' . $cls . '"><b>' . $title . '</b>' . ($body !== '' ? '<div>' . $body . '</div>' : '') . '</li>';
+        $main .= '<ol class="steps">'
+            . ($ip === ''
+                ? $step('', 'HTTP-API der Bridge einschalten', $howto)
+                : $step('done', '✓ HTTP-API der Bridge eingeschaltet'))
+            . ($ready
+                ? $step('done', '✓ Bridge ' . h($ip . ':' . $port), '<details><summary class="hint">ändern</summary>' . $ipForm . $checkHtml . '</details>')
+                : $step('', 'IP-Adresse und Port eintragen', $ipForm . $checkHtml))
+            . (!$ready ? $step('todo', 'App bei der Bridge eintragen')
+                : ($seen > 0
+                    ? $step('done', '✓ Bei der Bridge eingetragen', '<details><summary class="hint">Einträge verwalten</summary>' . $panel . '</details>')
+                    : $step('', 'App bei der Bridge eintragen', $panel)))
+            . ($ready && $seen > 0 ? $step('', 'Klingeln', 'Einmal unten klingeln. Kommt der Push, steht hier „Läuft“.') : $step('todo', 'Klingeln'))
+            . '</ol>';
     }
 
     return '
 <section id="bridge">
   <h2>Weg B: Nuki Bridge</h2>
-  <p>Die Nuki Bridge meldet das Klingeln direkt aus deinem Heimnetz an diese App. Nuki Web ist dabei nicht beteiligt. Das ist der Weg,
-  wenn über den Nuki-Webhook nichts ankommt. Beide Wege können gleichzeitig laufen, das Entprellen verhindert doppelte Pushes.</p>
-  ' . $state . '
-  <h3>Einrichten (einmalig)</h3>
-  <ol class="steps">
-    <li><b>Adresse testen:</b> unten auf „Bridge-Adresse testen“. Meldet der Test eine Weiterleitung auf https, schalte sie in der Verwaltung
-    deines Webspace für diese Domain ab. Die Bridge kann nur http.</li>
-    <li><b>HTTP-API einschalten</b>, in der Nuki-App: <i>Geräte verwalten</i> → unter <i>Zubehör</i> „Bridge“ → <i>Bridge verwalten</i>.
-    Es erscheint eine Kette aus Server, Bridge und deinen Geräten. Dort auf <b>Bridge</b> tippen (das mittlere Symbol) und „HTTP-API“ einschalten.
-    IP-Adresse, Port und API-Token so lassen, wie sie sind.</li>
-    <li><b>IP-Adresse und Port</b> aus der Nuki-App unten eintragen und speichern.</li>
-    <li><b>Bridge-Einstellungen in der Nuki-App verlassen.</b> Solange sie offen sind, ist die Bridge im Einrichtungsmodus (sie blinkt)
-    und beantwortet keine Anfragen.</li>
-    <li><b>App bei der Bridge eintragen:</b> Mit iPhone oder Mac im Heim-WLAN den <b>API-Token</b> aus der Nuki-App unten ins Feld schreiben und
-    auf „App bei der Bridge eintragen“ tippen. Antwortet die Bridge im neuen Tab mit <code>{"success":&nbsp;true}</code>, ist es erledigt.
-    <i>HTTP 401</i> heißt: Token falsch. Lädt die Seite gar nicht, stimmen IP oder Port nicht, oder das Gerät ist nicht im Heim-WLAN.
-    Lädt sie ewig: Ist die Nuki-App noch in den Bridge-Einstellungen? Sonst ist die Bridge nur langsam; eine Minute warten und mit
-    „Eingetragene Empfänger anzeigen“ prüfen. Nicht mehrfach eintragen, die Bridge nimmt höchstens 3.</li>
-    <li><b>Klingeln.</b> Der Push kommt, im Protokoll steht „Bridge · gesendet“.</li>
-  </ol>
-
-  <form method="post" action="#bridge">' . csrf_field() . '
-    <div class="row">
-      <div><label>IP-Adresse der Bridge <span class="hint">ändert sie sich später, läuft der Empfang trotzdem weiter</span></label>
-        <input type="text" name="bridge_ip" maxlength="100" placeholder="192.168.178.40" autocomplete="off" spellcheck="false" value="' . h($ip) . '"></div>
-      <div><label>Port <span class="hint">meist 8080</span></label>
-        <input type="number" name="bridge_port" min="1" max="65535" value="' . $port . '"></div>
-    </div>
-    <label class="check"><input type="checkbox" name="push_on_open"' . (!empty($b['push_on_open']) ? ' checked' : '') . '> im Dauermodus auch „Opener öffnet“ melden</label>
-    <p class="hint">Im Dauermodus öffnet der Opener beim Klingeln sofort. Meldet die Bridge das Klingeln nicht als Klingeln, kommt so wenigstens das Öffnen an.
-    Nachteil: Öffnest du im Dauermodus selbst per App, gibt es auch einen Push.</p>
-    <label class="check"><input type="checkbox" name="path_style"' . (!empty($b['path_style']) ? ' checked' : '') . '> Adresse ohne „?“ (<code>index.php/bridge/…</code>)</label>
-    <p class="hint">Nur nötig, wenn das Protokoll „Bridge · ohne Schlüssel“ zeigt, die Bridge also den Teil nach „?“ weglässt. Danach testen und neu eintragen.</p>
-    <button name="a" value="save_bridge">Speichern</button>
-    <button name="a" value="bridge_test" class="secondary">Bridge-Adresse testen</button>
-  </form>
-  <p class="hint">Der Test schickt eine Meldung, wie die Bridge sie schickt, über http an die Adresse dieser App (ohne Push). So zeigt sich, ob der Webspace auf https umleitet.
-  Die Bridge selbst ist dabei nicht beteiligt.</p>
-
-  <h3>Bei der Bridge eintragen, anzeigen, entfernen</h3>
-  ' . $register . '
-  <div class="flash note"><b>Warum speichert die App den Token nicht?</b> Er steuert alle Geräte an der Bridge, auch ein Schloss an der Wohnungstür.
-  Auf dem Webspace wäre er zudem nutzlos: Der Server steht nicht in deinem Heimnetz und erreicht die Bridge gar nicht. Nur dein Browser zu Hause kann das.
-  Die App empfängt nur, was die Bridge schickt, und kann nichts steuern. Die HTTP-API muss eingeschaltet bleiben, und wer in deinem Heimnetz den Token kennt,
-  kann die Geräte steuern. Deshalb den Token wie ein Passwort behandeln und Gäste ins Gäste-WLAN lassen.</div>
-  <details class="secret"><summary>Adresse dieser App für die Bridge <span class="tag">GEHEIM</span></summary>
-    <input type="text" readonly value="' . h($url) . '">
-    <p class="hint">Diese Adresse trägt „App bei der Bridge eintragen“ ein. Mit http, weil die Bridge kein https kann; sie geht also unverschlüsselt übers Internet.
-    Wer sie kennt, kann falsche Pushes auslösen, aber keine Tür öffnen.</p>'
-    . ($base !== '' ? '<p class="hint">Falls das Formular nicht geht: diesen Link kopieren, im Heim-WLAN in die Adresszeile einfügen, den Token direkt ans Ende schreiben und öffnen:</p>'
-        . '<pre>' . h($base . '/callback/add?url=' . rawurlencode($url) . '&token=') . '</pre>' : '') . '
-    <form method="post" action="#bridge">' . csrf_field() . '<button name="a" value="bridge_rotate" class="danger small">Neue Adresse erzeugen</button></form>
-    <p class="hint">Danach die neue Adresse wieder bei der Bridge eintragen und die alte entfernen.</p>
+  <p class="hint">Die Bridge meldet das Klingeln direkt aus deinem WLAN an diese App, ohne Nuki Web.</p>
+  ' . $main . '
+  <details><summary>Weitere Einstellungen</summary>
+    <form method="post" action="#bridge">' . csrf_field() . '
+      <label class="check"><input type="checkbox" name="push_on_open"' . (!empty($b['push_on_open']) ? ' checked' : '') . '> Push schon beim Öffnen im Dauermodus (empfohlen)</label>
+      <p class="hint">Die Bridge meldet das Öffnen 1–3 s vor dem Klingeln, der Push kommt so früher. Abschalten, falls auch Öffnen per App pusht.</p>
+      <label class="check"><input type="checkbox" name="path_style"' . (!empty($b['path_style']) ? ' checked' : '') . '> Adresse ohne „?“ (<code>index.php/bridge/…</code>)</label>
+      <p class="hint">Nur nötig, wenn hier ein Hinweis dazu erscheint.</p>
+      <div class="actions"><button name="a" value="save_bridge_opts" class="secondary">Speichern</button></div>
+    </form>
+    <details class="secret"><summary>Adresse dieser App für die Bridge <span class="tag">GEHEIM</span></summary>
+      <input type="text" readonly value="' . h($url) . '">
+      <p class="hint">Mit http, weil die Bridge kein https kann. Wer sie kennt, kann falsche Pushes auslösen, aber keine Tür öffnen.</p>
+      <form method="post" action="#bridge" class="actions">' . csrf_field() . '<button name="a" value="bridge_rotate" class="danger small">Neue Adresse erzeugen</button></form>
+    </details>
   </details>
 </section>';
 }
@@ -838,6 +876,7 @@ function render_update(?array $u): string
     $inst = update_installed();
     $since = $inst['installed_at'] !== '' ? ' · per Update installiert ' . fmt_time((string)$inst['installed_at']) : ' · von Hand hochgeladen';
     $result = '';
+    $install = '';
     if (isset($u['error'])) {
         $result = '<div class="flash bad">' . h($u['error']) . '</div>';
     } elseif (isset($u['info'])) {
@@ -846,8 +885,8 @@ function render_update(?array $u): string
         $result = '<div class="flash ' . ($same ? 'ok' : 'warn') . '">'
             . ($same ? 'Aktuell – auf GitHub ist Version ' : 'Neue Version auf GitHub: ') . h($i['version'])
             . ' · ' . h(fmt_time($i['date'])) . ' · „' . h($i['message']) . '“ (' . h(substr($i['sha'], 0, 7)) . ')</div>'
-            . '<input type="hidden" name="sha" value="' . h($i['sha']) . '">'
-            . '<button name="a" value="update_install">' . ($same ? 'Trotzdem neu installieren' : 'Jetzt aktualisieren') . '</button>';
+            . '<input type="hidden" name="sha" value="' . h($i['sha']) . '">';
+        $install = '<button name="a" value="update_install"' . ($same ? ' class="secondary"' : '') . '>' . ($same ? 'Trotzdem neu installieren' : 'Jetzt aktualisieren') . '</button>';
     }
     $backup = is_file(update_backup_file());
     return '
@@ -855,9 +894,11 @@ function render_update(?array $u): string
   <h2>Update</h2>
   <p>Installiert: <b>Version ' . h(NN_VERSION) . '</b>' . h($since) . '</p>
   <form method="post" action="#update">' . csrf_field() . $result . '
-    <button name="a" value="update_check" class="secondary">Nach Updates suchen</button>
-    ' . ($u === null || isset($u['error']) ? '<button name="a" value="update_install" class="secondary">Neueste Version installieren</button>' : '') . '
-    ' . ($backup ? '<button name="a" value="update_restore" class="danger">Vorherige Version wiederherstellen' . ($inst['previous'] !== '' ? ' (' . h($inst['previous']) . ')' : '') . '</button>' : '') . '
+    <div class="actions">' . $install . '
+      <button name="a" value="update_check" class="secondary">Nach Updates suchen</button>
+      ' . ($u === null || isset($u['error']) ? '<button name="a" value="update_install" class="secondary">Neueste Version installieren</button>' : '') . '
+      ' . ($backup ? '<button name="a" value="update_restore" class="danger">Vorherige Version wiederherstellen' . ($inst['previous'] !== '' ? ' (' . h($inst['previous']) . ')' : '') . '</button>' : '') . '
+    </div>
   </form>
   <p class="hint">Lädt die neueste Version aus dem GitHub-Repository <a href="' . h(update_repo_url()) . '" target="_blank" rel="noopener noreferrer">' . h(UPDATE_REPO) . '</a>
   und ersetzt die App-Dateien. Einstellungen, Schlüssel und Protokoll bleiben erhalten, sie liegen im Datenordner.
@@ -1023,6 +1064,7 @@ function page(string $title, string $body, bool $nav = false): void
 </head><body><main>
 <header><h1>🔔 Nuki Door-Opener Push-Notification-Service</h1>' . $menu . '</header>
 ' . $flashes . $body . '
+' . (str_contains($body, 'id="bridge-form"') ? '<script nonce="' . h($GLOBALS['nn_nonce']) . '">' . BRIDGE_JS . '</script>' : '') . '
 <footer>Version ' . NN_VERSION . ($nav ? ' · <a href="#anleitung">Anleitung</a> · <a href="https://github.com/stecrz/nuki-opener-notifier" target="_blank" rel="noopener noreferrer">GitHub</a>' : '') . '</footer>
 </main></body></html>', 'text/html; charset=utf-8');
 }
@@ -1112,6 +1154,55 @@ function flash_cookie(): array
     return $data;
 }
 
+const BRIDGE_JS = <<<'JS'
+(function () {
+  var f = document.getElementById('bridge-form');
+  if (!f || !window.fetch || !window.URLSearchParams) return;
+  var box = document.getElementById('bridge-msg'), timer = null, until = 0;
+  function msg(name) {
+    box.querySelectorAll('[data-msg]').forEach(function (el) { el.hidden = el.getAttribute('data-msg') !== name; });
+  }
+  function poll() {
+    fetch(f.dataset.poll, {cache: 'no-store', credentials: 'same-origin'})
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .catch(function () { return null; })
+      .then(function (j) {
+        if (j && j.seen > Number(f.dataset.seen)) {
+          msg('ok');
+          setTimeout(function () { location.reload(); }, 2500);
+        } else if (Date.now() > until) {
+          msg('timeout');
+        } else {
+          timer = setTimeout(poll, 2500);
+        }
+      });
+  }
+  function wait() { clearTimeout(timer); msg('add'); until = Date.now() + 120000; timer = setTimeout(poll, 2500); }
+  f.addEventListener('submit', function (e) {
+    var b = e.submitter;
+    if (!b || !b.dataset.kind) return; // ohne submitter: normales Formular (neuer Tab)
+    e.preventDefault();
+    var token = f.elements.token.value.trim(), p = new URLSearchParams();
+    if (b.name) p.set(b.name, b.value);
+    p.set('token', token);
+    var w = window.open('', 'nn_bridge', 'popup,width=520,height=360');
+    if (!w) { msg('blocked'); return; }
+    try { w.opener = null; } catch (x) {}
+    w.location.href = b.formAction + '?' + p.toString();
+    var kind = b.dataset.kind;
+    if (kind !== 'list') { // danach automatisch die aktuelle Liste
+      setTimeout(function () {
+        try { w.location.href = f.dataset.list + '?' + new URLSearchParams({token: token}).toString(); } catch (x) {}
+      }, 3000);
+    }
+    if (kind === 'add') { wait(); } else { clearTimeout(timer); msg(kind); }
+  });
+  box.addEventListener('click', function (e) {
+    if (e.target.getAttribute('data-act') === 'wait') { wait(); }
+  });
+})();
+JS;
+
 const CSS = <<<'CSS'
 :root{--bg:#f3f4f6;--card:#fff;--text:#1d1f23;--muted:#6b7280;--line:#e2e4e8;--accent:#0a66d8;--ok:#1a7f37;--warn:#a85d00;--bad:#c62828}
 @media (prefers-color-scheme:dark){:root{--bg:#111316;--card:#1b1e22;--text:#e8eaed;--muted:#9aa0a6;--line:#2e3238;--accent:#5aa2ff;--ok:#4cc26a;--warn:#e0a03a;--bad:#ff6b6b}}
@@ -1130,6 +1221,8 @@ label.check{display:flex;gap:8px;align-items:center}label.spaced{margin-top:38px
 button{padding:9px 14px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:#fff;font:inherit;font-weight:600;cursor:pointer;margin:14px 8px 0 0}
 button.secondary{background:transparent;color:var(--accent)}button.danger{background:transparent;border-color:var(--bad);color:var(--bad)}
 .combo{display:flex;gap:8px;align-items:center}.combo button{margin:0;white-space:nowrap}
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:14px}.actions button{margin:0}.actions>.danger:not(.small){margin-left:auto}
+.actions.sub{margin-top:10px;gap:6px}.actions.sub .hint{margin-right:4px}.actions.sub .danger{min-width:34px}.actions.top{margin:-4px 0 8px}.actions.top .danger{margin-left:auto}#bridge-msg .flash{margin:12px 0 0}#bridge-msg .actions{margin-top:8px}
 form.inline{margin-top:18px;padding-top:4px;border-top:1px solid var(--line)}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}@media (max-width:600px){.row{grid-template-columns:1fr}label.spaced{margin-top:12px}}
 table{width:100%;border-collapse:collapse;font-size:13.5px}th,td{text-align:left;padding:6px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
@@ -1144,14 +1237,14 @@ footer{color:var(--muted);font-size:12px;text-align:center;margin-top:20px}foote
 pre.scroll{max-height:220px;overflow:auto}button.small{padding:4px 10px;font-size:13px;margin-top:6px}
 ul.targets li{padding-bottom:6px;border-bottom:1px solid var(--line)}
 summary h2{display:inline}#data details{margin:10px 0}#data details summary{padding:4px 0}
-.flash ol{margin:6px 0 0;padding-left:20px}.check-result .ok,.check-result .warn{font-weight:600}
+.flash ol,.flash ul{margin:6px 0 0;padding-left:20px;color:var(--text)}.check-result .ok,.check-result .warn{font-weight:600}
 .sf{position:relative}.sf input.masked{padding-right:92px;-webkit-text-security:disc}
 .sf input.reveal{position:absolute;opacity:0;width:1px;height:1px;margin:0;pointer-events:none}
 .sf .eye{position:absolute;right:6px;top:50%;transform:translateY(-50%);margin:0;padding:3px 8px;border-radius:6px;font-size:13px;font-weight:600;color:var(--accent);cursor:pointer;background:var(--card);border:1px solid var(--line)}
 .sf .eye .hide,.sf input.reveal:checked~.eye .show{display:none}.sf input.reveal:checked~.eye .hide{display:inline}
 .sf input.reveal:checked~input.masked{-webkit-text-security:none}.sf input.reveal:focus-visible~.eye{outline:2px solid var(--accent)}
 @supports not (-webkit-text-security:disc){.sf .eye{display:none}.sf input.masked{padding-right:10px}}
-ol.steps>li{margin:10px 0}ol.steps li>code{word-break:normal;white-space:nowrap}ol.steps ol{margin:6px 0}ol.steps details{margin-top:8px}#bridge .actions button{margin-top:10px}#bridge .actions .combo{margin-top:12px;flex-wrap:wrap}#bridge .actions .combo button{margin:0}
+ol.steps>li{margin:12px 0}ol.steps li.todo{color:var(--muted)}ol.steps li.done>b{color:var(--ok)}#bridge-msg ul{margin:6px 0 0}#bridge-msg li{margin:2px 0}ol.steps li>div{margin-top:4px}#bridge details{margin:10px 0}ol.steps li>code{word-break:normal;white-space:nowrap}ol.steps ol{margin:6px 0}ol.steps details{margin-top:8px}
 .default-submit{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}
 .doc h3{font-size:16px;margin:22px 0 6px}.doc h4{font-size:15px}.doc table{margin:8px 0}.doc a{color:var(--accent)}
 CSS;

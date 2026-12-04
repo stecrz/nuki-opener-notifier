@@ -97,15 +97,21 @@ function bridge_handle(string $key): void
     $j = json_decode($raw, true);
     $j = is_array($j) ? $j : [];
     $isTest = !empty($j['_test']);
+    $other = isset($j['deviceType']) && is_numeric($j['deviceType']) && (int)$j['deviceType'] !== 2;
+    if (!$isTest) { // Bridge meldet sich = Eintragung klappt (zeigt die Weboberfläche live an)
+        store_update('state', function (array &$st) use ($other) {
+            $st['bridge_seen'] = time();
+            if ($other) {
+                $st['bridge_other'] = (int)($st['bridge_other'] ?? 0) + 1;
+            }
+        });
+    }
     if (!isset($j['deviceType']) || !is_numeric($j['deviceType'])) { // unbekanntes Format: zur Fehlersuche protokollieren
         log_event(['ts' => iso($received), 'source' => 'Bridge', 'result' => 'unbekannte Meldung', 'ip' => $_SERVER['REMOTE_ADDR'] ?? '',
             'headers' => $headers, 'body' => substr($raw, 0, 2000)]);
         return;
     }
-    if ((int)$j['deviceType'] !== 2) {
-        store_update('state', function (array &$st) {
-            $st['bridge_other'] = (int)($st['bridge_other'] ?? 0) + 1;
-        });
+    if ($other) { // andere Geräte an der Bridge (z. B. Smart Lock): nur mitzählen, nichts speichern
         return;
     }
     $state = (int)($j['state'] ?? -1);
