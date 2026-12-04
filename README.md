@@ -13,7 +13,7 @@ Weg B:  Klingel → Opener → Nuki Bridge ──Callback (http)──┘
   zum Anlegen, Prüfen oder Entfernen im Formular ein, gespeichert wird er nicht.
 - **Weg B (Nuki Bridge):** Die Bridge meldet das Klingeln direkt aus deinem Heimnetz. Das ist nötig, wenn über
   Weg A nichts ankommt, denn bei manchen Openern (z. B. im Dauermodus) liefert Nuki Web nichts. Du richtest es
-  einmal im Heim-WLAN ein, die App sieht dabei keinen Token.
+  einmal im Heim-WLAN ein. Den Token der Bridge schickt dein Browser direkt an die Bridge, der Server sieht ihn nie.
 - Auf dem Server liegt **kein Token**. Die App kann keine Tür öffnen und weder bei Nuki noch an der Bridge
   etwas ändern, sie empfängt nur.
 
@@ -25,8 +25,9 @@ Weg B:  Klingel → Opener → Nuki Bridge ──Callback (http)──┘
   von Nuki geprüft (siehe [Signaturprüfung](#signaturprüfung)).
 - **Bridge**: eigene Adresse, ebenfalls mit zufälligem 160-Bit-Schlüssel, aber über http, weil die Bridge kein https
   kann. Wer sie abfängt, kann höchstens falsche Pushes auslösen. Meldungen anderer Geräte an der Bridge
-  (z. B. Smart Lock an der Wohnungstür) speichert die App nicht. Der **Bridge-Token** steuert alle Geräte an der
-  Bridge: Er gehört nur in die Adresszeile im eigenen Heim-WLAN und nie in die App (siehe [Weg B](#weg-b-nuki-bridge)).
+  (z. B. Smart Lock an der Wohnungstür) speichert die App nicht. Der **API-Token der Bridge** steuert alle Geräte an
+  der Bridge. Die App speichert ihn nicht: Das Formular unter Weg B schickt ihn aus deinem Browser direkt an die Bridge,
+  die Content-Security-Policy erlaubt kein anderes Ziel (siehe [Weg B](#weg-b-nuki-bridge)).
 - **Weboberfläche**: nur über HTTPS (die App leitet selbst um und lehnt Formulare über http ab); Passwort als bcrypt-Hash gespeichert. Die Ersteinrichtung braucht
   einen Einrichtungscode, den nur lesen kann, wer Zugriff auf die Dateien des Webspace hat. Nach 5 Fehlversuchen
   ist die IP 15 Minuten gesperrt. Dazu CSRF-Schutz, kein JavaScript und eine strenge Content-Security-Policy.
@@ -51,7 +52,7 @@ zugeklappt bzw. verdeckt („zeigen“ im Feld deckt es auf).
 | Passwort-Hash | `password.php` | aus deinem Passwort |
 | Einrichtungscode | `setup-code.php`, nur bis zur Einrichtung | App |
 | Nuki-API-Token | nirgends gespeichert | dir, in Nuki Web |
-| API-Token der Bridge | nirgends gespeichert, nie in die App eingeben | Nuki-App (bei der HTTP-API) |
+| API-Token der Bridge | nirgends gespeichert; das Formular unter Weg B schickt ihn direkt an die Bridge | Nuki-App (bei der HTTP-API) |
 
 In `config.php` steht alles Geheime im Block `"secrets"`. `"settings"`, `"nuki"` und `"bridge"` sind unkritisch.
 
@@ -162,29 +163,34 @@ darin `ringactionState: true`, wenn geklingelt wurde.
    Es erscheint eine Kette aus Server, Bridge und deinen Geräten. Dort auf **Bridge** tippen (das mittlere Symbol)
    und „HTTP-API“ einschalten. IP-Adresse und Port so lassen, wie sie sind.
 3. **IP-Adresse und Port** aus der Nuki-App unter *Weg B* eintragen (Port meist 8080) und speichern.
-4. **API-Token:** steht in der Nuki-App darunter und ist das Passwort der Bridge. Du brauchst ihn nur einmal, in
-   Schritt 5. Ändern musst du ihn nicht, in die App gehört er nicht.
-5. **Der Bridge die App als Empfänger nennen** (einmalig, am Router ist nichts zu tun):
-   1. iPhone oder Mac ins Heim-WLAN bringen, also ins selbe Netz wie die Bridge.
-   2. Unter *Weg B* den „Link für Schritt 5“ aufklappen und kopieren (iPhone: lange antippen → „Link kopieren“).
-   3. Im Browser einen neuen Tab öffnen und den Link in die Adresszeile einfügen. Er endet mit `token=`. Direkt
-      dahinter, ohne Leerzeichen, den API-Token schreiben und öffnen.
-   4. `{"success": true}` heißt: fertig. *HTTP 401 Unauthorized* heißt: Token fehlt oder ist falsch, die Bridge ist
-      aber erreichbar. Lädt die Seite gar nicht, stimmen IP oder Port nicht, oder das Gerät ist nicht im Heim-WLAN.
-6. **Klingeln.** Der Push kommt, im Protokoll steht „Bridge · gesendet“.
+4. **App bei der Bridge eintragen:** Mit iPhone oder Mac im Heim-WLAN den **API-Token** aus der Nuki-App ins Feld
+   unter *App bei der Bridge eintragen* schreiben und auf den Knopf tippen. Die Bridge merkt sich dann die Adresse
+   dieser App (ein „Callback“) und meldet ihr jede Änderung, also auch das Klingeln. Antwortet sie im neuen Tab mit
+   `{"success": true}`, ist es erledigt. *HTTP 401* heißt: Token falsch. Lädt die Seite gar nicht, stimmen IP oder
+   Port nicht, oder das Gerät ist nicht im Heim-WLAN. Lädt sie ewig ohne Antwort, ist die Bridge nur langsam: eine
+   Minute warten, dann mit „Empfänger anzeigen“ prüfen, ob die Adresse eingetragen ist (nicht mehrfach eintragen).
+   Am Router (z. B. Fritzbox) ist nichts zu tun.
+5. **Klingeln.** Der Push kommt, im Protokoll steht „Bridge · gesendet“.
 
-Unter „Bridge-Adresse, Callbacks prüfen und entfernen“ gibt es Links, die die Callbacks auflisten bzw. einen
-entfernen. Sie funktionieren genauso: kopieren, Token anhängen, öffnen. Pro Bridge gehen höchstens 3 Callbacks.
+Unter *Eingetragene Empfänger anzeigen oder entfernen* listet die Bridge die bis zu 3 Adressen, an die sie meldet,
+mit Nummer (id); einzelne lassen sich dort entfernen. Auch dafür gibst du jeweils den Token ein.
+
+**Warum speichert die App den Token nicht?** Er steuert alle Geräte an der Bridge, auch ein Schloss an der
+Wohnungstür. Auf dem Webspace wäre er zudem nutzlos: Der Server steht nicht in deinem Heimnetz und erreicht die
+Bridge gar nicht, nur dein Browser zu Hause kann das. Deshalb schicken die Formulare den Token direkt aus dem Browser
+an die Bridge (GET-Formular an `http://<IP>:<Port>/callback/…`), am Server kommt er nie an.
 
 Wichtig:
 
-- Der **API-Token der Bridge steuert alle Geräte an der Bridge**, auch ein Smart Lock an der Wohnungstür. Die App bekommt
-  ihn nie zu sehen. Er landet nur im Browserverlauf des Geräts, mit dem du den Link öffnest. Die HTTP-API muss für
-  die Callbacks eingeschaltet bleiben, und wer in deinem Heimnetz den Token kennt, kann die Geräte steuern.
-  Behandle den Token deshalb wie ein Passwort, und Gäste gehören ins Gäste-WLAN.
+- Die HTTP-API muss für die Meldungen eingeschaltet bleiben. Wer in deinem Heimnetz den Token kennt, kann die
+  Geräte an der Bridge steuern. Der Token steht nach dem Eintragen im Browserverlauf (als Teil der Adresse). Behandle
+  ihn deshalb wie ein Passwort, und Gäste gehören ins Gäste-WLAN.
 - **Im Dauermodus** öffnet der Opener beim Klingeln sofort. Für den Fall, dass die Bridge das nicht als Klingeln
   meldet, wertet die App standardmäßig auch „Opener öffnet“ im Dauermodus als Klingeln (abschaltbar). Nachteil:
   Öffnest du im Dauermodus per App, kommt auch ein Push.
+- Zeigt das Protokoll „Bridge · ohne Schlüssel“, lässt die Bridge den Teil der Adresse nach `?` weg. Dann unter
+  *Weg B* „Adresse ohne ?“ ankreuzen (`index.php/bridge/…`), speichern, testen, neu eintragen und den alten Eintrag
+  entfernen.
 - Meldungen der Bridge zu anderen Geräten speichert die App nicht, sie zählt sie nur. Zustandsänderungen des
   Openers, die kein Klingeln sind, stehen als „ignoriert“ im Protokoll.
 - Weg A und Weg B können parallel laufen, doppelte Pushes verhindert das Entprellen. Funktioniert Weg B, kann
@@ -209,6 +215,8 @@ Wichtig:
 |---|---|
 | Kein Push beim Klingeln, Test-Push geht | Token eintragen → *Nur prüfen*. Unten steht ein Befund: kein Webhook bzw. FEHLGESCHLAGEN → „Webhook anlegen“. „Nichts angekommen“ → mit „auch Öffnen melden“ neu anlegen und die Haustür einmal per Nuki-App öffnen. Kommt auch das nicht an, liefert Nuki Web an diesen Webhook nichts → [Weg B](#weg-b-nuki-bridge). |
 | Weg B: kein „Bridge“-Eintrag im Protokoll | „Bridge-Adresse testen“ (Weiterleitung auf https?). Mit „Anzeigen“ prüfen, ob der Callback an der Bridge steht. Zählt *Weg B* Meldungen anderer Geräte, erreicht die Bridge die App. Dann fehlt nur die Klingel-Meldung des Openers (Firmware von Bridge und Opener in der Nuki-App aktualisieren). |
+| Weg B: Eintragen bei der Bridge lädt ewig | Die Bridge antwortet manchmal sehr langsam. Eine Minute warten, dann „Empfänger anzeigen“. Steht die Adresse dort, einfach klingeln. Hängt auch das, die Bridge kurz vom Strom nehmen. |
+| Weg B: Protokoll zeigt „Bridge · ohne Schlüssel“ | Die Bridge lässt den Teil nach `?` weg → „Adresse ohne ?“ ankreuzen, testen, neu eintragen, alten Eintrag entfernen. |
 | Weg B: „Bridge-Adresse testen“ meldet Weiterleitung | In der Verwaltung deines Webspace die Weiterleitung von HTTP auf HTTPS für diese Domain abschalten. |
 | Protokoll zeigt „falsche Adresse“ | Jemand (meist Nuki mit einem alten Webhook) ruft eine veraltete Adresse auf → „Webhook anlegen“ erneuert sie, alte Einträge unter „Nur prüfen“ löschen. |
 | Protokoll zeigt „Pushover fehlt“ oder „Push-Fehler“ | Pushover-Zugang neu eintragen, „Test-Push“ senden. |

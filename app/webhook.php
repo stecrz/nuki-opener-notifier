@@ -202,6 +202,17 @@ function ring_dispatch(array $m): void
     ], fn($v) => $v !== null));
 }
 
+/** Bridge-artige Meldung ohne Schlüssel (Adresse abgeschnitten?): nur protokollieren, nichts auslösen. */
+function bridge_keyless(): void
+{
+    $raw = (string)file_get_contents('php://input', false, null, 0, 4096);
+    $j = json_decode($raw, true);
+    if (is_array($j) && isset($j['deviceType'])) {
+        webhook_log_unknown('', 'POST', 'Bridge', 'ohne Schlüssel');
+    }
+    respond(404, 'not found');
+}
+
 function request_method(): string
 {
     return substr((string)preg_replace('/[^A-Z]/', '', (string)($_SERVER['REQUEST_METHOD'] ?? '')), 0, 10);
@@ -216,7 +227,7 @@ function key_matches(string $stored, string $given): bool
  * Aufruf mit falschem Schlüssel protokollieren (höchstens 20 pro Stunde). Zeigt z. B., dass
  * Nuki oder die Bridge noch eine alte Adresse benutzt. Vom Schlüssel nur Länge + 4 Zeichen.
  */
-function webhook_log_unknown(string $key, string $method, string $source): void
+function webhook_log_unknown(string $key, string $method, string $source, string $result = 'falsche Adresse'): void
 {
     if (data_dir() === '') {
         return;
@@ -237,7 +248,7 @@ function webhook_log_unknown(string $key, string $method, string $source): void
     log_event([
         'ts'      => iso(microtime(true)),
         'source'  => $source !== 'Nuki Web' ? $source : null,
-        'result'  => 'falsche Adresse',
+        'result'  => $result,
         'method'  => $method,
         'key'     => strlen($key) . ' Zeichen, beginnt mit „' . substr((string)preg_replace('/[^A-Za-z0-9]/', '', $key), 0, 4) . '“',
         'ip'      => $_SERVER['REMOTE_ADDR'] ?? '',

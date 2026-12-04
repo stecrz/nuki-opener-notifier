@@ -6,7 +6,7 @@
 declare(strict_types=1);
 defined('NN_APP') || exit;
 
-const NN_VERSION = '2.4.1';
+const NN_VERSION = '2.4.2';
 const NN_GUARD = "<?php exit; ?>\n"; // erste Zeile jeder Datendatei: im Browser kommt nichts heraus
 
 // ------------------------------------------------------------------ Datenordner
@@ -292,6 +292,7 @@ function config_defaults(): array
         'bridge' => [
             'ip'           => '',   // IP der Nuki Bridge im Heimnetz (nur für die Links in der Anleitung)
             'port'         => 8080, // Port der HTTP-API der Bridge
+            'path_style'   => false, // true: Adresse index.php/bridge/<Schlüssel> statt index.php?bridge=<Schlüssel>
             'push_on_open' => true, // im Dauermodus auch „Opener öffnet“ als Klingeln werten
         ],
     ];
@@ -418,9 +419,10 @@ function webhook_url(string $key): string
 }
 
 /** Adresse für den Callback der Nuki Bridge – immer http, https kann die Bridge nicht. */
-function bridge_url(string $key): string
+function bridge_url(string $key, ?bool $pathStyle = null): string
 {
-    return 'http://' . substr(app_base_url(), strpos(app_base_url(), '://') + 3) . 'index.php?bridge=' . $key;
+    $pathStyle ??= !empty(config()['bridge']['path_style']);
+    return 'http://' . substr(app_base_url(), strpos(app_base_url(), '://') + 3) . 'index.php' . ($pathStyle ? '/bridge/' : '?bridge=') . $key;
 }
 
 // ------------------------------------------------------------------ Sonstiges

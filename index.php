@@ -5,6 +5,7 @@
  * Einziger Einstiegspunkt:
  *   index.php?hook=<geheimer Schlüssel>   Klingel-Meldung von Nuki Web (POST) → Push aufs Handy
  *   index.php?bridge=<geheimer Schlüssel> Klingel-Meldung der Nuki Bridge (POST, http) → Push
+ *   index.php/bridge/<geheimer Schlüssel> dasselbe ohne „?“ (Einstellung unter Weg B)
  *   alles andere                          Weboberfläche (mit Login)
  *
  * Diese Datei und app/ enthalten KEINE Geheimnisse und keinen Nuki-Token.
@@ -34,6 +35,18 @@ if (isset($_GET['hook']) && is_string($_GET['hook'])) {
 if (isset($_GET['bridge']) && is_string($_GET['bridge'])) {
     require APP_DIR . '/app/webhook.php';
     bridge_handle($_GET['bridge']);
+    exit;
+}
+// Bridge-Adresse ohne „?“ (index.php/bridge/<Schlüssel>), falls die Bridge den Teil nach „?“ weglässt
+if (preg_match('#/index\.php/bridge/([A-Za-z0-9]{1,100})/?$#', (string)parse_url((string)($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH), $m)) {
+    require APP_DIR . '/app/webhook.php';
+    bridge_handle($m[1]);
+    exit;
+}
+// JSON per POST über http ohne Schlüssel: vermutlich die Bridge mit abgeschnittener Adresse → protokollieren
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && !is_https() && str_contains(strtolower((string)($_SERVER['CONTENT_TYPE'] ?? '')), 'json')) {
+    require APP_DIR . '/app/webhook.php';
+    bridge_keyless();
     exit;
 }
 
